@@ -209,12 +209,18 @@ pub(super) async fn get_tools(State(state): State<AppState>) -> Json<Vec<ToolSco
         .await
         .map(|w| w.root().to_string_lossy().to_string());
     let reach = folder.unwrap_or_else(|| "no folder chosen yet".to_string());
+    let specs = state
+        .chat_manager
+        .default_workspace()
+        .await
+        .map(|workspace| crate::backend::tools::ToolSet::new(&workspace).specs())
+        .unwrap_or_default();
     Json(
-        crate::backend::tools::catalog()
+        specs
             .into_iter()
-            .map(|(name, description)| ToolScope {
-                name: name.to_string(),
-                description: format!("{description} Scope: {reach}."),
+            .map(|spec| ToolScope {
+                name: spec.name.to_string(),
+                description: format!("{} Scope: {reach}.", spec.description),
             })
             .collect(),
     )

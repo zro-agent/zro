@@ -15,27 +15,60 @@ const DEFAULT_READ_LINES: usize = 2_000;
 /// Longest command run time before it is killed.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// The tools the main agent may call, bound to one workspace directory.
-pub fn tools(workspace: &Workspace) -> Vec<DynamicTool> {
-    vec![
-        read(workspace.clone()),
-        bash(workspace.clone()),
-        edit(workspace.clone()),
-        write(workspace.clone()),
-    ]
+/// What a tool is called and what it does.
+pub struct ToolSpec {
+    pub name: &'static str,
+    pub description: &'static str,
+    /// Builds the callable tool bound to one workspace.
+    build: fn(Workspace) -> DynamicTool,
 }
 
-/// What a tool is called and what it does, without binding it to a folder.
-pub fn catalog() -> [(&'static str, &'static str); 4] {
-    [
-        (
-            "read",
-            "Read a file from the workspace, or one window of it.",
-        ),
-        ("bash", "Run a shell command inside the workspace."),
-        ("edit", "Replace one exact snippet in a workspace file."),
-        ("write", "Write a whole file into the workspace."),
-    ]
+/// The tools an agent may call, bound to one workspace directory.
+///
+/// Every tool source (built-in now, extensions later) produces one of these; the agent
+/// only asks the set for specs and tools, so a new source needs no change in `agent.rs`.
+pub struct ToolSet {
+    workspace: Workspace,
+}
+
+impl ToolSet {
+    pub fn new(workspace: &Workspace) -> Self {
+        Self {
+            workspace: workspace.clone(),
+        }
+    }
+
+    pub fn specs(&self) -> Vec<ToolSpec> {
+        vec![
+            ToolSpec {
+                name: "read",
+                description: "Read a file from the workspace, or one window of it.",
+                build: read,
+            },
+            ToolSpec {
+                name: "bash",
+                description: "Run a shell command inside the workspace.",
+                build: bash,
+            },
+            ToolSpec {
+                name: "edit",
+                description: "Replace one exact snippet in a workspace file.",
+                build: edit,
+            },
+            ToolSpec {
+                name: "write",
+                description: "Write a whole file into the workspace.",
+                build: write,
+            },
+        ]
+    }
+
+    pub fn tools(&self) -> Vec<DynamicTool> {
+        self.specs()
+            .into_iter()
+            .map(|spec| (spec.build)(self.workspace.clone()))
+            .collect()
+    }
 }
 
 fn tool(
@@ -334,14 +367,15 @@ fn write(workspace: Workspace) -> DynamicTool {
 
 #[cfg(test)]
 mod tests {
-    use super::tools;
+    use super::ToolSet;
     use crate::backend::workspace::Workspace;
 
     #[test]
     fn four_tools_with_schemas() {
         let dir = tempfile::tempdir().unwrap();
         let workspace = Workspace::open(dir.path().to_str().unwrap()).unwrap();
-        let definitions: Vec<_> = tools(&workspace)
+        let definitions: Vec<_> = ToolSet::new(&workspace)
+            .tools()
             .into_iter()
             .map(|tool| tool.definition())
             .collect();

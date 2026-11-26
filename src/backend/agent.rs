@@ -141,7 +141,7 @@ impl MainAgent {
         let mut builder = AgentBuilder::new(model.clone())
             .additional_params(serde_json::json!({"stream": false}));
         if let Some(workspace) = workspace {
-            for tool in crate::backend::tools::tools(workspace) {
+            for tool in crate::backend::tools::ToolSet::new(workspace).tools() {
                 builder = builder.dynamic_tool(tool);
             }
         }
