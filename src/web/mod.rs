@@ -16,6 +16,7 @@ use tower_http::services::ServeFile;
 pub struct AppState {
     pub chat_manager: Arc<ChatManager>,
     pub config: Arc<RwLock<AppConfig>>,
+    pub store: Arc<crate::backend::store::Store>,
 }
 
 pub fn create_router(state: AppState) -> Router {
@@ -73,11 +74,13 @@ mod tests {
         )
         .unwrap();
 
+        let store = std::sync::Arc::new(crate::backend::store::Store::open(dir.path()).unwrap());
         let app = create_router(AppState {
-            chat_manager: std::sync::Arc::new(ChatManager::new(dir.path().to_path_buf()).unwrap()),
+            chat_manager: std::sync::Arc::new(ChatManager::new(store.clone()).unwrap()),
             config: std::sync::Arc::new(tokio::sync::RwLock::new(
                 crate::backend::config::AppConfig::default(),
             )),
+            store,
         });
         let response = app
             .oneshot(

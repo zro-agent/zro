@@ -1,6 +1,6 @@
 use crate::backend::chat::ChatMessage;
 use anyhow::{Context, Result};
-use rusqlite::{Connection, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
@@ -37,7 +37,11 @@ impl Store {
                  content TEXT NOT NULL,
                  created_at INTEGER NOT NULL DEFAULT (unixepoch())
              );
-             CREATE INDEX IF NOT EXISTS messages_by_session ON messages(session_id, created_at);",
+             CREATE INDEX IF NOT EXISTS messages_by_session ON messages(session_id, created_at);
+             CREATE TABLE IF NOT EXISTS settings (
+                 key TEXT PRIMARY KEY,
+                 value TEXT NOT NULL
+             );",
         )?;
         let store = Self {
             connection: Mutex::new(connection),
@@ -128,6 +132,28 @@ impl Store {
             )?;
         }
         transaction.commit()?;
+        Ok(())
+    }
+
+    /// Small values such as the provider settings, as JSON under a key.
+    pub fn setting(&self, key: &str) -> Result<Option<serde_json::Value>> {
+        let connection = self.lock();
+        let stored: Option<String> = connection
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(stored.and_then(|value| serde_json::from_str(&value).ok()))
+    }
+
+    pub fn put_setting(&self, key: &str, value: &serde_json::Value) -> Result<()> {
+        self.lock().execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value.to_string()],
+        )?;
         Ok(())
     }
 
@@ -258,5 +284,20 @@ mod tests {
         store.delete_session("s1").unwrap();
         assert!(store.list_sessions().unwrap().is_empty());
         assert!(store.messages("s1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        assert!(store.setting("config").unwrap().is_none());
+
+        store
+            .put_setting("config", &serde_json::json!({"model": "first"}))
+            .unwrap();
+        store
+            .put_setting("config", &serde_json::json!({"model": "second"}))
+            .unwrap();
+        assert_eq!(store.setting("config").unwrap().unwrap()["model"], "second");
     }
 }

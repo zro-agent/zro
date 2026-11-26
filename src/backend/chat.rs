@@ -10,7 +10,7 @@ use rig_core::{
     wasm_compat::WasmBoxedStream,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
@@ -169,8 +169,14 @@ impl ChatSession {
         &self.messages
     }
 
-    // Applies current provider and agent config to the next turn; history is kept.
-    fn apply_settings(&mut self, config: &OpenAIConfig, settings: &AgentSettings) {
+    // Applies current provider, folder and agent config to the next turn; history is kept.
+    fn apply_settings(
+        &mut self,
+        config: &OpenAIConfig,
+        settings: &AgentSettings,
+        workspace: Option<&Workspace>,
+    ) {
+        self.workspace = workspace.cloned();
         self.config = config.clone();
         self.settings = settings.clone();
         self.agent = Box::new(MainAgent::new(
@@ -205,6 +211,8 @@ fn default_title() -> String {
 pub struct ChatManager {
     sessions: RwLock<HashMap<String, Arc<Mutex<ChatSession>>>>,
     store: Arc<Store>,
+    /// The folder new chats start in, shared with the running agents on change.
+    workspace: RwLock<Option<Workspace>>,
 }
 
 /// Ids reach SQL and URLs, so anything but one of our UUIDs is rejected up front.
@@ -213,11 +221,39 @@ fn valid_id(id: &str) -> bool {
 }
 
 impl ChatManager {
-    pub fn new(dir: PathBuf) -> Result<Self> {
+    pub fn new(store: Arc<Store>) -> Result<Self> {
         Ok(Self {
             sessions: RwLock::new(HashMap::new()),
-            store: Arc::new(Store::open(&dir)?),
+            store,
+            workspace: RwLock::new(None),
         })
+    }
+
+    /// The shared folder, whenever a caller holds no other lock.
+    /// Startup folder, picked before the server answers so no lock is ever contended.
+    #[must_use]
+    pub fn with_workspace(self, workspace: Option<Workspace>) -> Self {
+        Self {
+            workspace: RwLock::new(workspace),
+            ..self
+        }
+    }
+
+    fn default_workspace(&self) -> Option<Workspace> {
+        self.workspace.try_read().ok().and_then(|w| w.clone())
+    }
+
+    /// Switches every chat, open or new, to `workspace`; the next turn uses it.
+    pub async fn set_default_workspace(&self, workspace: Option<&Workspace>) {
+        *self.workspace.write().await = workspace.cloned();
+        let sessions: Vec<_> = self.sessions.read().await.values().cloned().collect();
+        for session in sessions {
+            // A chat in the middle of a turn picks the folder up on its next one.
+            if let Ok(mut session) = session.try_lock() {
+                session.set_workspace(workspace.cloned());
+                session.save().ok();
+            }
+        }
     }
 
     pub async fn create_session(
@@ -226,9 +262,9 @@ impl ChatManager {
         model: &str,
         provider_url: &str,
         settings: &AgentSettings,
-        workspace: Option<&Workspace>,
     ) -> Result<String> {
         let id = Uuid::new_v4().to_string();
+        let workspace = self.default_workspace();
         let session = ChatSession::new(
             id.clone(),
             default_title(),
@@ -236,7 +272,7 @@ impl ChatManager {
             model.to_string(),
             OpenAIConfig::new(api_key).with_base_url(provider_url),
             settings.clone(),
-            workspace.cloned(),
+            workspace.clone(),
             self.store.clone(),
         );
         self.store.insert_session(&StoredSession {
@@ -304,7 +340,7 @@ impl ChatManager {
         let session = self.session(session_id).await?;
         let mut session = session.lock().await;
         // Sessions loaded from disk start with placeholder provider config; refresh it every turn.
-        session.apply_settings(config, settings);
+        session.apply_settings(config, settings, self.default_workspace().as_ref());
         session.send_message(content, model_name).await
     }
 
@@ -321,7 +357,7 @@ impl ChatManager {
         let session = self.session(session_id).await?;
         let deltas = {
             let mut session = session.lock().await;
-            session.apply_settings(config, settings);
+            session.apply_settings(config, settings, self.default_workspace().as_ref());
             session.send_message_stream(content, model_name).await?
         };
         let content = content.to_string();
@@ -419,6 +455,7 @@ impl ChatManager {
         Ok(())
     }
 
+    #[cfg(test)]
     pub async fn set_workspace(&self, session_id: &str, workspace: Option<&str>) -> Result<()> {
         let opened = match workspace.map(str::trim).filter(|path| !path.is_empty()) {
             Some(path) => Some(Workspace::open(path)?),
@@ -433,7 +470,11 @@ impl ChatManager {
     pub async fn apply_agent_settings(&self, config: &OpenAIConfig, settings: &AgentSettings) {
         let sessions: Vec<_> = self.sessions.read().await.values().cloned().collect();
         for session in sessions {
-            session.lock().await.apply_settings(config, settings);
+            let workspace = self.default_workspace();
+            session
+                .lock()
+                .await
+                .apply_settings(config, settings, workspace.as_ref());
         }
     }
 }
@@ -448,9 +489,17 @@ mod tests {
         std::sync::Arc::new(super::Store::open(dir.path()).unwrap())
     }
 
+    fn open(dir: &std::path::Path) -> ChatManager {
+        ChatManager::new(store_at(dir)).unwrap()
+    }
+
+    fn store_at(dir: &std::path::Path) -> std::sync::Arc<super::Store> {
+        std::sync::Arc::new(super::Store::open(dir).unwrap())
+    }
+
     fn manager() -> (tempfile::TempDir, ChatManager) {
         let dir = tempfile::tempdir().unwrap();
-        let manager = ChatManager::new(dir.path().to_path_buf()).unwrap();
+        let manager = open(dir.path());
         (dir, manager)
     }
 
@@ -497,11 +546,33 @@ mod tests {
         let provider = rig_core::providers::openai::OpenAIConfig::new("key")
             .with_base_url("http://localhost/v1");
 
-        session.apply_settings(&provider, &settings);
+        session.apply_settings(&provider, &settings, None);
 
         assert_eq!(session.agent.metadata().name, "Rig");
         assert_eq!(session.settings, settings);
         assert_eq!(session.model_name, "default");
+    }
+
+    #[tokio::test]
+    async fn a_new_chat_uses_the_shared_folder() {
+        use crate::backend::workspace::Workspace;
+        let dir = tempfile::tempdir().unwrap();
+        let workspace_dir = tempfile::tempdir().unwrap();
+        let opened = Workspace::open(workspace_dir.path().to_str().unwrap()).unwrap();
+        let manager = ChatManager::new(store_at(dir.path()))
+            .unwrap()
+            .with_workspace(Some(opened));
+        let id = manager
+            .create_session("k", "m", "http://localhost/v1", &AgentSettings::default())
+            .await
+            .unwrap();
+
+        let summary = manager.list_sessions().await.unwrap().remove(0);
+        assert_eq!(summary.id, id);
+        assert_eq!(
+            summary.workspace.as_deref(),
+            workspace_dir.path().canonicalize().unwrap().to_str()
+        );
     }
 
     #[tokio::test]
@@ -514,7 +585,6 @@ mod tests {
                 "default",
                 "http://localhost/v1",
                 &AgentSettings::default(),
-                None,
             )
             .await
             .unwrap();
@@ -537,7 +607,7 @@ mod tests {
             Some(root.to_str().unwrap())
         );
 
-        let reopened = ChatManager::new(dir.path().to_path_buf()).unwrap();
+        let reopened = open(dir.path());
         let sessions = reopened.list_sessions().await.unwrap();
         assert_eq!(
             sessions[0].workspace.as_deref(),
@@ -562,7 +632,6 @@ mod tests {
                 "default",
                 "http://localhost/v1",
                 &AgentSettings::default(),
-                None,
             )
             .await
             .unwrap();
@@ -575,7 +644,7 @@ mod tests {
         assert!(manager.rename_session("../../config", "x").await.is_err());
 
         // A fresh manager reads the same database, as after a daemon restart.
-        let reopened = ChatManager::new(dir.path().to_path_buf()).unwrap();
+        let reopened = open(dir.path());
         let sessions = reopened.list_sessions().await.unwrap();
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].id, id);
@@ -590,14 +659,13 @@ mod tests {
     #[tokio::test]
     async fn listing_sessions_is_not_blocked_by_a_busy_session() {
         let dir = tempfile::tempdir().unwrap();
-        let manager = ChatManager::new(dir.path().to_path_buf()).unwrap();
+        let manager = open(dir.path());
         let id = manager
             .create_session(
                 "test-key",
                 "default",
                 "http://localhost/v1",
                 &AgentSettings::default(),
-                None,
             )
             .await
             .unwrap();

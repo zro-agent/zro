@@ -4,6 +4,8 @@ mod web;
 
 use crate::backend::chat::ChatManager;
 use crate::backend::config::{AppConfig, DEFAULT_HOST, DEFAULT_PORT};
+use crate::backend::store::Store;
+use crate::backend::workspace::Workspace;
 use anyhow::{Result, bail, ensure};
 use axum::serve;
 use menu::{MenuAction, ServerInfo, ServerStatus, TerminalMenu};
@@ -31,13 +33,17 @@ async fn main() -> Result<()> {
     }
 }
 
-fn build_app() -> Result<axum::Router> {
-    let config = AppConfig::load().unwrap_or_default();
-    let chat_manager = Arc::new(ChatManager::new(AppConfig::data_dir())?);
+fn build_app(store: Arc<Store>, workspace: Option<&Workspace>) -> Result<axum::Router> {
+    let data_dir = AppConfig::data_dir();
+    let chat_manager =
+        Arc::new(ChatManager::new(store.clone())?.with_workspace(workspace.cloned()));
+    let config = AppConfig::load(&store)?;
+    tracing::info!(database = %data_dir.join("data.db").display(), "Sessions and settings loaded");
 
     Ok(create_router(AppState {
         chat_manager,
         config: Arc::new(RwLock::new(config)),
+        store,
     }))
 }
 
@@ -197,8 +203,14 @@ async fn run_interactive() -> Result<()> {
 
     let host_for_menu = host.to_string();
     let host_for_server = host.to_string();
+    // One app value owns the store, so the folder is read before building it.
+    let store = Arc::new(Store::open(&AppConfig::data_dir())?);
+    let workspace = AppConfig::load(&store)?
+        .workspace
+        .as_deref()
+        .and_then(|path| Workspace::open(path).ok());
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    let app = build_app()?;
+    let app = build_app(store, workspace.as_ref())?;
     let server_info = Arc::new(RwLock::new(ServerInfo {
         url: format!("http://{}:{}", host, port),
         port,
@@ -298,7 +310,13 @@ async fn run_daemon() -> Result<()> {
     let _pid_file = DaemonPidFile::create()?;
     tracing::info!("Daemon server running on http://{}:{}", host, port);
 
-    serve(listener, build_app()?).await?;
+    let store = Arc::new(Store::open(&AppConfig::data_dir())?);
+    let workspace = AppConfig::load(&store)?
+        .workspace
+        .as_deref()
+        .and_then(|path| Workspace::open(path).ok());
+
+    serve(listener, build_app(store, workspace.as_ref())?).await?;
 
     Ok(())
 }

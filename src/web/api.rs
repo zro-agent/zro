@@ -1,4 +1,5 @@
 use super::AppState;
+use crate::backend::config::AppConfig;
 use crate::backend::workspace::Workspace;
 use crate::backend::{
     agent::{AgentProfile, AgentSettings, validate_agent_profiles, validate_agent_settings},
@@ -41,6 +42,7 @@ pub struct ConfigUpdateRequest {
     pub openai_api_key: Option<String>,
     pub openai_model: Option<String>,
     pub provider_url: Option<String>,
+    pub workspace: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -48,15 +50,36 @@ pub struct ConfigResponse {
     pub openai_api_key: String,
     pub openai_model: String,
     pub provider_url: String,
+    pub workspace: Option<String>,
+}
+
+impl ConfigResponse {
+    fn masked(config: &AppConfig) -> Self {
+        Self {
+            // The key is stored in plain text, so a browser page never gets to read it back.
+            openai_api_key: mask_key(&config.openai_api_key),
+            openai_model: config.openai_model.clone(),
+            provider_url: config.provider_url.clone(),
+            workspace: config.workspace.clone(),
+        }
+    }
+}
+
+fn mask_key(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    match chars.len() {
+        0 => String::new(),
+        len if len <= 8 => "*".repeat(len),
+        len => format!(
+            "{}…{}",
+            chars[..4].iter().collect::<String>(),
+            chars[len - 4..].iter().collect::<String>()
+        ),
+    }
 }
 
 pub(super) async fn get_config(State(state): State<AppState>) -> Json<ConfigResponse> {
-    let config = state.config.read().await;
-    Json(ConfigResponse {
-        openai_api_key: config.openai_api_key.clone(),
-        openai_model: config.openai_model.clone(),
-        provider_url: config.provider_url.clone(),
-    })
+    Json(ConfigResponse::masked(&*state.config.read().await))
 }
 
 pub(super) async fn update_config(
@@ -74,16 +97,29 @@ pub(super) async fn update_config(
     if let Some(url) = req.provider_url {
         config.provider_url = url;
     }
+    if let Some(workspace) = req.workspace {
+        let folder = match workspace.trim() {
+            "" => None,
+            path => Some(Workspace::open(path).map_err(bad_request)?),
+        };
+        state
+            .chat_manager
+            .set_default_workspace(folder.as_ref())
+            .await;
+        config.workspace = folder.map(|w| w.root().to_string_lossy().to_string());
+    }
 
-    config
-        .save()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    config.save(state.store.as_ref()).map_err(internal)?;
 
-    Ok(Json(ConfigResponse {
-        openai_api_key: config.openai_api_key.clone(),
-        openai_model: config.openai_model.clone(),
-        provider_url: config.provider_url.clone(),
-    }))
+    Ok(Json(ConfigResponse::masked(&config)))
+}
+
+fn internal(error: anyhow::Error) -> (StatusCode, String) {
+    (StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+}
+
+fn bad_request(error: anyhow::Error) -> (StatusCode, String) {
+    (StatusCode::BAD_REQUEST, error.to_string())
 }
 
 #[derive(Deserialize)]
@@ -104,9 +140,7 @@ pub(super) async fn update_agents(
     let mut config = state.config.write().await;
     let mut updated = config.clone();
     updated.agents = req.agents;
-    updated
-        .save()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    updated.save(state.store.as_ref()).map_err(internal)?;
     *config = updated;
 
     Ok(Json(config.agents.clone()))
@@ -126,9 +160,7 @@ pub(super) async fn update_agent_settings(
         let mut config = state.config.write().await;
         let mut updated = config.clone();
         updated.main_agent = req.clone();
-        updated
-            .save()
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        updated.save(state.store.as_ref()).map_err(internal)?;
         *config = updated;
         config.main_agent.clone()
     };
@@ -223,21 +255,10 @@ async fn new_session(
     let model = requested_model.unwrap_or(saved.openai_model);
     let provider_url = saved.provider_url;
     let settings = saved.main_agent.clone();
-    // An invalid remembered folder starts the chat without a workspace instead of failing creation.
-    let workspace = saved
-        .workspace
-        .as_deref()
-        .and_then(|path| Workspace::open(path).ok());
 
     let session_id = state
         .chat_manager
-        .create_session(
-            &api_key,
-            &model,
-            &provider_url,
-            &settings,
-            workspace.as_ref(),
-        )
+        .create_session(&api_key, &model, &provider_url, &settings)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
@@ -297,20 +318,18 @@ pub(super) async fn update_session(
     }
 
     if let Some(workspace) = &req.workspace {
+        let folder = match workspace.trim() {
+            "" => None,
+            path => Some(Workspace::open(path).map_err(bad_request)?),
+        };
+        // The folder is shared by every chat, so it is remembered in the settings.
         state
             .chat_manager
-            .set_workspace(&session_id, Some(workspace.as_str()))
-            .await
-            .map_err(not_found)?;
+            .set_default_workspace(folder.as_ref())
+            .await;
         let mut config = state.config.write().await;
-        config.workspace = req
-            .workspace
-            .as_ref()
-            .map(|path| path.trim().to_string())
-            .filter(|path| !path.is_empty());
-        if let Err(error) = config.save() {
-            tracing::warn!(%error, "could not remember the workspace");
-        }
+        config.workspace = folder.map(|w| w.root().to_string_lossy().to_string());
+        config.save(state.store.as_ref()).map_err(internal)?;
     }
 
     Ok(StatusCode::NO_CONTENT)
@@ -350,28 +369,7 @@ pub(super) async fn chat_handler(
     let requested_model = req.model.clone();
     let session_id = match req.session_id.filter(|id| !id.is_empty()) {
         Some(id) => id,
-        None => {
-            let saved = state.config.read().await.clone();
-            let api_key = req.api_key.unwrap_or(saved.openai_api_key);
-            let model = req.model.unwrap_or(saved.openai_model);
-            let provider_url = saved.provider_url;
-            let settings = saved.main_agent.clone();
-            let workspace = saved
-                .workspace
-                .as_deref()
-                .and_then(|path| Workspace::open(path).ok());
-            state
-                .chat_manager
-                .create_session(
-                    &api_key,
-                    &model,
-                    &provider_url,
-                    &settings,
-                    workspace.as_ref(),
-                )
-                .await
-                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        }
+        None => new_session(&state, req.api_key, requested_model.clone()).await?,
     };
 
     let (api_key, provider_url, settings) = {

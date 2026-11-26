@@ -136,7 +136,7 @@
                 <div class="workspace-bar">
                     <span>Workspace:</span>
                     <input type="text" id="workspace-path" placeholder="No workspace picked" autocomplete="off">
-                    <button type="button" class="btn btn-secondary" id="workspace-save" title="Use this folder for this chat">Use folder</button>
+                    <button type="button" class="btn btn-secondary" id="workspace-save" title="Use this folder for every chat">Use folder</button>
                 </div>
                 <div class="input-wrapper">
                     <select id="chat-model" title="Model"><option value="">Loading models...</option></select>
@@ -312,10 +312,7 @@
                     const title = document.createElement('span');
                     title.className = 'session-title';
                     title.textContent = session.title;
-                    if (session.id === sessionId) {
-                        sessionTitle = session.title;
-                        document.getElementById('workspace-path').value = session.workspace || '';
-                    }
+                    if (session.id === sessionId) sessionTitle = session.title;
                     const meta = document.createElement('span');
                     meta.className = 'session-meta';
                     meta.textContent = session.message_count === 1 ? '1 message' : `${session.message_count} messages`;
@@ -385,7 +382,6 @@
             sessionTitle = '';
             localStorage.removeItem('zroSession');
             clearConversation();
-            document.getElementById('workspace-path').value = '';
             updateStatus(true);
             renderTitle();
         }
@@ -665,18 +661,26 @@
             }
         }
 
+        // Shared with the chat view, which shows the folder every chat works in.
+        async function loadConfig() {
+            const config = await (await fetch('/api/config')).json();
+            document.getElementById('api-key').value = config.openai_api_key || '';
+            isMaskedKey = config.openai_api_key !== '';
+            document.getElementById('default-model').value = config.openai_model || 'gpt-4o-mini';
+            document.getElementById('provider-url').value = config.provider_url || 'https://api.openai.com/v1';
+            document.getElementById('workspace-path').value = config.workspace || '';
+            return config;
+        }
+
         async function loadSettings() {
             try {
                 const [configRes, agentsRes, mainRes] = await Promise.all([
                     fetch('/api/config'), fetch('/api/agents'), fetch('/api/agent')
                 ]);
                 if (!configRes.ok || !agentsRes.ok || !mainRes.ok) throw new Error('Request failed');
-                const config = await configRes.json();
+                await loadConfig();
                 agentProfiles = await agentsRes.json();
                 renderMainAgent(await mainRes.json());
-                document.getElementById('api-key').value = config.openai_api_key || '';
-                document.getElementById('default-model').value = config.openai_model || 'gpt-4o-mini';
-                document.getElementById('provider-url').value = config.provider_url || 'https://api.openai.com/v1';
                 renderAgents();
                 settingsLoaded = true;
             } catch (e) {
@@ -690,9 +694,12 @@
             emptyState.style.display = '';
         }
 
+        let isMaskedKey = false;
+
         async function saveConfig() {
             const config = {
-                openai_api_key: document.getElementById('api-key').value,
+                // The key is shown masked, so an untouched field must not overwrite the real one.
+                ...(isMaskedKey ? {} : { openai_api_key: document.getElementById('api-key').value }),
                 openai_model: document.getElementById('default-model').value,
                 provider_url: document.getElementById('provider-url').value
             };
@@ -703,6 +710,7 @@
                 if (!res.ok) throw new Error(await res.text());
                 resetChat();
                 loadModels();
+                loadConfig();
                 await loadSessions();
                 showToast('Settings saved; the next message starts a new chat.');
             } catch (e) {
@@ -712,14 +720,11 @@
         }
 
         async function saveWorkspace() {
-            if (!sessionId) {
-                showToast('Start a chat first.', 'error');
-                return;
-            }
             const workspace = document.getElementById('workspace-path').value.trim();
             try {
-                const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
-                    method: 'PATCH',
+                // The folder belongs to the whole app, so it is saved with the other settings.
+                const res = await fetch('/api/config', {
+                    method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ workspace })
                 });
