@@ -57,9 +57,17 @@ impl ConfigResponse {
     fn masked(config: &AppConfig) -> Self {
         Self {
             // The key is stored in plain text, so a browser page never gets to read it back.
-            openai_api_key: mask_key(&config.openai_api_key),
-            openai_model: config.openai_model.clone(),
-            provider_url: config.provider_url.clone(),
+            openai_api_key: mask_key(
+                config
+                    .provider()
+                    .map(|provider| provider.api_key.as_str())
+                    .unwrap_or_default(),
+            ),
+            openai_model: config.model.clone(),
+            provider_url: config
+                .provider()
+                .map(|provider| provider.base_url.clone())
+                .unwrap_or_default(),
             workspace: config.workspace.clone(),
         }
     }
@@ -88,14 +96,16 @@ pub(super) async fn update_config(
 ) -> Result<Json<ConfigResponse>, (StatusCode, String)> {
     let mut config = state.config.write().await;
 
-    if let Some(key) = req.openai_api_key.filter(|k| !k.is_empty()) {
-        config.openai_api_key = key;
+    if let Some(provider) = config.provider_mut() {
+        if let Some(key) = req.openai_api_key.filter(|k| !k.is_empty()) {
+            provider.api_key = key;
+        }
+        if let Some(url) = req.provider_url {
+            provider.base_url = url;
+        }
     }
     if let Some(model) = req.openai_model {
-        config.openai_model = model;
-    }
-    if let Some(url) = req.provider_url {
-        config.provider_url = url;
+        config.model = model;
     }
     if let Some(workspace) = req.workspace {
         let folder = match workspace.trim() {
@@ -248,7 +258,13 @@ pub(super) async fn update_agent_settings(
         config.main_agent.clone()
     };
     // Running chats pick the new agent up on their next turn.
-    let provider = OpenAIConfig::new(state.config.read().await.openai_api_key.clone());
+    let provider = state
+        .config
+        .read()
+        .await
+        .provider()
+        .cloned()
+        .unwrap_or_default();
     state
         .chat_manager
         .apply_agent_settings(&provider, &saved)
@@ -285,15 +301,21 @@ pub(super) async fn list_models(
     Json(req): Json<ModelQuery>,
 ) -> Json<ModelListResponse> {
     // Unsaved values from the settings form win over the stored config.
-    let saved = state.config.read().await.clone();
-    let api_key = req
-        .api_key
-        .filter(|k| !k.is_empty())
-        .unwrap_or(saved.openai_api_key);
-    let provider_url = req
-        .provider_url
-        .filter(|u| !u.is_empty())
-        .unwrap_or(saved.provider_url);
+    let mut provider = state
+        .config
+        .read()
+        .await
+        .provider()
+        .cloned()
+        .unwrap_or_default();
+    if let Some(key) = req.api_key.filter(|k| !k.is_empty()) {
+        provider.api_key = key;
+    }
+    if let Some(url) = req.provider_url.filter(|u| !u.is_empty()) {
+        provider.base_url = url;
+    }
+    let api_key = provider.api_key;
+    let provider_url = provider.base_url;
 
     if api_key.is_empty() {
         return Json(ModelListResponse {
@@ -334,14 +356,17 @@ async fn new_session(
     requested_model: Option<String>,
 ) -> Result<String, (StatusCode, String)> {
     let saved = state.config.read().await.clone();
-    let api_key = requested_key.unwrap_or(saved.openai_api_key);
-    let model = requested_model.unwrap_or(saved.openai_model);
-    let provider_url = saved.provider_url;
+    let mut provider = saved.provider().cloned().unwrap_or_default();
+    // A key sent by the form is a one-off override; it is not written to the settings.
+    if let Some(key) = requested_key.filter(|k| !k.is_empty()) {
+        provider.api_key = key;
+    }
+    let model = requested_model.unwrap_or(saved.model);
     let settings = saved.main_agent.clone();
 
     let session_id = state
         .chat_manager
-        .create_session(&api_key, &model, &provider_url, &settings)
+        .create_session(&provider, &model, &settings)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
@@ -455,15 +480,13 @@ pub(super) async fn chat_handler(
         None => new_session(&state, req.api_key, requested_model.clone()).await?,
     };
 
-    let (api_key, provider_url, settings) = {
+    let (provider, settings) = {
         let config = state.config.read().await;
         (
-            config.openai_api_key.clone(),
-            config.provider_url.clone(),
+            config.provider().cloned().unwrap_or_default(),
             config.main_agent.clone(),
         )
     };
-    let provider = OpenAIConfig::new(api_key).with_base_url(provider_url);
     let response = state
         .chat_manager
         .send_message(
@@ -526,15 +549,13 @@ pub(super) async fn chat_stream_handler(
         None => new_session(&state, None, query.model.clone()).await?,
     };
 
-    let (api_key, provider_url, settings) = {
+    let (provider, settings) = {
         let config = state.config.read().await;
         (
-            config.openai_api_key.clone(),
-            config.provider_url.clone(),
+            config.provider().cloned().unwrap_or_default(),
             config.main_agent.clone(),
         )
     };
-    let provider = OpenAIConfig::new(api_key).with_base_url(provider_url);
     // Deltas are produced by a task, so the response starts before the model answers.
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
     let task_session_id = session_id.clone();

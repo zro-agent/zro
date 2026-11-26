@@ -1,4 +1,5 @@
 use crate::backend::agent::{Agent, AgentSettings, MainAgent};
+use crate::backend::provider::ProviderConfig;
 use crate::backend::store::{Store, StoredSession};
 use crate::backend::workspace::Workspace;
 use anyhow::{Result, anyhow, bail};
@@ -6,7 +7,6 @@ use async_stream::stream;
 use futures::StreamExt;
 use rig_core::{
     completion::{Message, message::UserContent},
-    providers::openai::OpenAIConfig,
     wasm_compat::WasmBoxedStream,
 };
 use serde::{Deserialize, Serialize};
@@ -33,7 +33,7 @@ pub struct ChatSession {
     pub id: String,
     pub title: String,
     pub messages: Vec<ChatMessage>,
-    config: OpenAIConfig,
+    provider: ProviderConfig,
     model_name: String,
     agent: Box<dyn Agent>,
     settings: AgentSettings,
@@ -49,14 +49,14 @@ impl ChatSession {
         title: String,
         messages: Vec<ChatMessage>,
         model_name: String,
-        config: OpenAIConfig,
+        provider: ProviderConfig,
         settings: AgentSettings,
         workspace: Option<Workspace>,
         store: Arc<Store>,
     ) -> Self {
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let agent = Box::new(MainAgent::new(
-            config.clone().client().chat(&model_name),
+            provider.model(&model_name),
             &settings,
             workspace.as_ref(),
             cancel.clone(),
@@ -65,7 +65,7 @@ impl ChatSession {
             id,
             title,
             messages,
-            config,
+            provider,
             model_name,
             agent,
             settings,
@@ -139,7 +139,7 @@ impl ChatSession {
         if let Some(name) = model_name.filter(|name| !name.is_empty()) {
             if name != self.model_name {
                 self.agent = Box::new(MainAgent::new(
-                    self.config.clone().client().chat(name),
+                    self.provider.model(name),
                     &self.settings,
                     self.workspace.as_ref(),
                     self.cancel.clone(),
@@ -185,15 +185,15 @@ impl ChatSession {
     // Applies current provider, folder and agent config to the next turn; history is kept.
     fn apply_settings(
         &mut self,
-        config: &OpenAIConfig,
+        provider: &ProviderConfig,
         settings: &AgentSettings,
         workspace: Option<&Workspace>,
     ) {
         self.workspace = workspace.cloned();
-        self.config = config.clone();
+        self.provider = provider.clone();
         self.settings = settings.clone();
         self.agent = Box::new(MainAgent::new(
-            self.config.clone().client().chat(&self.model_name),
+            self.provider.model(&self.model_name),
             &self.settings,
             self.workspace.as_ref(),
             self.cancel.clone(),
@@ -203,7 +203,7 @@ impl ChatSession {
     fn set_workspace(&mut self, workspace: Option<Workspace>) {
         self.workspace = workspace;
         self.agent = Box::new(MainAgent::new(
-            self.config.clone().client().chat(&self.model_name),
+            self.provider.model(&self.model_name),
             &self.settings,
             self.workspace.as_ref(),
             self.cancel.clone(),
@@ -273,9 +273,8 @@ impl ChatManager {
 
     pub async fn create_session(
         &self,
-        api_key: &str,
+        provider: &ProviderConfig,
         model: &str,
-        provider_url: &str,
         settings: &AgentSettings,
     ) -> Result<String> {
         let id = Uuid::new_v4().to_string();
@@ -285,7 +284,7 @@ impl ChatManager {
             default_title(),
             Vec::new(),
             model.to_string(),
-            OpenAIConfig::new(api_key).with_base_url(provider_url),
+            provider.clone(),
             settings.clone(),
             workspace.clone(),
             self.store.clone(),
@@ -317,7 +316,8 @@ impl ChatManager {
             .find(|session| session.id == id)
             .ok_or_else(|| anyhow!("Session not found"))?;
         let messages = self.store.messages(id)?;
-        let config = OpenAIConfig::new("").with_base_url("https://api.openai.com/v1");
+        // Placeholder until the next turn refreshes it from the stored settings.
+        let provider = ProviderConfig::default();
         // A workspace that has since been deleted or moved is dropped rather than failing the load.
         let workspace = stored
             .workspace
@@ -328,7 +328,7 @@ impl ChatManager {
             stored.title,
             messages,
             stored.model,
-            config,
+            provider,
             AgentSettings::default(),
             workspace,
             self.store.clone(),
@@ -349,13 +349,13 @@ impl ChatManager {
         session_id: &str,
         content: &str,
         model_name: Option<&str>,
-        config: &OpenAIConfig,
+        provider: &ProviderConfig,
         settings: &AgentSettings,
     ) -> Result<String> {
         let session = self.session(session_id).await?;
         let mut session = session.lock().await;
         // Sessions loaded from disk start with placeholder provider config; refresh it every turn.
-        session.apply_settings(config, settings, self.default_workspace().await.as_ref());
+        session.apply_settings(provider, settings, self.default_workspace().await.as_ref());
         session.send_message(content, model_name).await
     }
 
@@ -366,13 +366,13 @@ impl ChatManager {
         session_id: &str,
         content: &str,
         model_name: Option<&str>,
-        config: &OpenAIConfig,
+        provider: &ProviderConfig,
         settings: &AgentSettings,
     ) -> Result<WasmBoxedStream<'static, Result<String, String>>> {
         let session = self.session(session_id).await?;
         let (deltas, cancel) = {
             let mut locked = session.lock().await;
-            locked.apply_settings(config, settings, self.default_workspace().await.as_ref());
+            locked.apply_settings(provider, settings, self.default_workspace().await.as_ref());
             let deltas = locked.send_message_stream(content, model_name).await?;
             (deltas, locked.cancel.clone())
         };
@@ -512,14 +512,14 @@ impl ChatManager {
         session.save()
     }
 
-    pub async fn apply_agent_settings(&self, config: &OpenAIConfig, settings: &AgentSettings) {
+    pub async fn apply_agent_settings(&self, provider: &ProviderConfig, settings: &AgentSettings) {
         let workspace = self.default_workspace().await;
         let sessions: Vec<_> = self.sessions.read().await.values().cloned().collect();
         for session in sessions {
             session
                 .lock()
                 .await
-                .apply_settings(config, settings, workspace.as_ref());
+                .apply_settings(provider, settings, workspace.as_ref());
         }
     }
 }
@@ -527,6 +527,7 @@ impl ChatManager {
 #[cfg(test)]
 mod tests {
     use super::{AgentSettings, ChatManager, ChatSession};
+    use crate::backend::provider::ProviderConfig;
 
     fn store() -> std::sync::Arc<super::Store> {
         let dir = tempfile::tempdir().unwrap();
@@ -539,6 +540,14 @@ mod tests {
 
     fn store_at(dir: &std::path::Path) -> std::sync::Arc<super::Store> {
         std::sync::Arc::new(super::Store::open(dir).unwrap())
+    }
+
+    fn test_provider() -> ProviderConfig {
+        ProviderConfig {
+            api_key: "test-key".into(),
+            base_url: "http://localhost/v1".into(),
+            ..ProviderConfig::default()
+        }
     }
 
     fn manager() -> (tempfile::TempDir, ChatManager) {
@@ -554,8 +563,10 @@ mod tests {
             "title".into(),
             Vec::new(),
             "default".into(),
-            rig_core::providers::openai::OpenAIConfig::new("test-key")
-                .with_base_url("http://localhost/v1"),
+            ProviderConfig {
+                api_key: "test-key".into(),
+                ..ProviderConfig::default()
+            },
             AgentSettings::default(),
             None,
             store(),
@@ -575,9 +586,7 @@ mod tests {
             "title".into(),
             Vec::new(),
             "default".into(),
-            // Placeholder config, as when a session is loaded from disk.
-            rig_core::providers::openai::OpenAIConfig::new("")
-                .with_base_url("https://api.openai.com/v1"),
+            ProviderConfig::default(),
             AgentSettings::default(),
             None,
             store(),
@@ -587,8 +596,10 @@ mod tests {
             instructions: "reply with PONG".into(),
             ..AgentSettings::default()
         };
-        let provider = rig_core::providers::openai::OpenAIConfig::new("key")
-            .with_base_url("http://localhost/v1");
+        let provider = ProviderConfig {
+            api_key: "key".into(),
+            ..ProviderConfig::default()
+        };
 
         session.apply_settings(&provider, &settings, None);
 
@@ -607,7 +618,7 @@ mod tests {
             .unwrap()
             .with_workspace(Some(opened));
         let id = manager
-            .create_session("k", "m", "http://localhost/v1", &AgentSettings::default())
+            .create_session(&test_provider(), "m", &AgentSettings::default())
             .await
             .unwrap();
 
@@ -624,12 +635,7 @@ mod tests {
         let (dir, manager) = manager();
         let workspace_dir = tempfile::tempdir().unwrap();
         let id = manager
-            .create_session(
-                "test-key",
-                "default",
-                "http://localhost/v1",
-                &AgentSettings::default(),
-            )
+            .create_session(&test_provider(), "default", &AgentSettings::default())
             .await
             .unwrap();
 
@@ -671,12 +677,7 @@ mod tests {
     async fn sessions_persist_rename_and_delete_across_restarts() {
         let (dir, manager) = manager();
         let id = manager
-            .create_session(
-                "test-key",
-                "default",
-                "http://localhost/v1",
-                &AgentSettings::default(),
-            )
+            .create_session(&test_provider(), "default", &AgentSettings::default())
             .await
             .unwrap();
         assert_eq!(manager.list_sessions().await.unwrap().len(), 1);
@@ -705,12 +706,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let manager = open(dir.path());
         let id = manager
-            .create_session(
-                "test-key",
-                "default",
-                "http://localhost/v1",
-                &AgentSettings::default(),
-            )
+            .create_session(&test_provider(), "default", &AgentSettings::default())
             .await
             .unwrap();
         let session = manager.sessions.read().await.get(&id).cloned().unwrap();
