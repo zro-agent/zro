@@ -324,10 +324,6 @@
         }
 
         async function openSession(id) {
-            if (isLoading) {
-                showToast('Wait for the current response to finish.', 'error');
-                return;
-            }
             try {
                 const res = await fetch(`/api/messages?session_id=${encodeURIComponent(id)}`);
                 if (!res.ok) throw new Error(await res.text());
@@ -396,7 +392,7 @@
         function updateStatus(connected) {
             statusDot.classList.toggle('disconnected', !connected);
             statusText.textContent = connected ? 'Connected' : 'Disconnected';
-            sendBtn.disabled = !connected || isLoading;
+            sendBtn.disabled = !connected;
             document.getElementById('rename-session').disabled = !sessionId;
         }
 
@@ -425,35 +421,41 @@
             return loadingDiv;
         }
 
+        // Messages/errors are appended only while their own chat is on screen.
         async function sendMessage() {
             const content = inputEl.value.trim();
-            if (!content || isLoading || !sessionId) return;
+            const target = sessionId;
+            if (!content || isLoading || !target) return;
             isLoading = true;
             sendBtn.disabled = true;
             inputEl.value = '';
             addMessage('user', content);
             const loadingDiv = showLoading();
+            const leave = message => {
+                if (message) {
+                    if (target === sessionId) addMessage('assistant', message);
+                    else showToast('Reply arrived in another chat.', 'error');
+                }
+                if (target === sessionId) loadingDiv.remove();
+                isLoading = false;
+                updateStatus(true);
+                inputEl.focus();
+            };
             try {
                 const res = await fetch('/api/chat', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ session_id: sessionId, message: content, model: modelEl.value })
+                    body: JSON.stringify({ session_id: target, message: content, model: modelEl.value })
                 });
-                loadingDiv.remove();
-                if (!res.ok) addMessage('assistant', 'Error: ' + await res.text());
+                if (!res.ok) leave('Error: ' + await res.text());
                 else {
                     const data = await res.json();
-                    addMessage('assistant', data.response || 'Error: empty response');
+                    leave(data.response || 'Error: empty response');
                     loadSessions();
                 }
             } catch (e) {
-                loadingDiv.remove();
-                addMessage('assistant', 'Error: Failed to get response');
+                leave('Error: Failed to get response');
                 console.error('Chat error:', e);
-            } finally {
-                isLoading = false;
-                updateStatus(true);
-                inputEl.focus();
             }
         }
 
@@ -639,10 +641,6 @@
         }
 
         async function saveConfig() {
-            if (isLoading) {
-                showToast('Wait for the current response to finish before saving.', 'error');
-                return;
-            }
             const config = {
                 openai_api_key: document.getElementById('api-key').value,
                 openai_model: document.getElementById('default-model').value,
