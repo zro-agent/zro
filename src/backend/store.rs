@@ -20,7 +20,7 @@ impl Store {
     /// Opens (creating on first run) the database and imports any JSON sessions left over.
     pub fn open(dir: &Path) -> Result<Self> {
         std::fs::create_dir_all(dir)?;
-        let connection = Connection::open(dir.join("zro.db"))?;
+        let connection = Connection::open(dir.join("data.db"))?;
         connection.execute_batch(
             "PRAGMA journal_mode = WAL;
              CREATE TABLE IF NOT EXISTS sessions (

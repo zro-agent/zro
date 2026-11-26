@@ -584,7 +584,7 @@ mod tests {
 
         reopened.delete_session(&id).await.unwrap();
         assert!(reopened.list_sessions().await.unwrap().is_empty());
-        assert!(dir.path().join("zro.db").exists());
+        assert!(dir.path().join("data.db").exists());
     }
 
     #[tokio::test]
