@@ -57,8 +57,8 @@ impl TerminalMenu {
 
     pub async fn run(&mut self) -> Result<MenuAction> {
         if !io::stdout().is_terminal() {
-            println!("zro-rig server running at http://127.0.0.1:20099");
-            println!("Press Ctrl+C to stop.");
+            println!("zro running at http://127.0.0.1:20099");
+            println!("Ctrl+C stops it.");
             tokio::signal::ctrl_c().await?;
             return Ok(MenuAction::Exit);
         }
@@ -120,9 +120,6 @@ impl TerminalMenu {
                             KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc => {
                                 return Ok(MenuAction::Exit);
                             }
-                            KeyCode::Char('r') | KeyCode::Char('R') => {
-                                // Refresh - just redraw
-                            }
                             _ => {}
                         }
                     }
@@ -136,13 +133,12 @@ impl TerminalMenu {
         let status_str = info.status.as_str();
 
         let content = format!(
-            "\nzro-rig Chat Server\n\n\
-Web Interface: {url}\n\
-Port: {port}\n\
-Status: {status}\n\n\
-[H] Hide - Quit menu, keep server running in background\n\
-[Q] Exit - Stop server and quit\n\
-[R] Refresh\n\n",
+            "\r\nzro\r\n\r\n\
+Web interface: {url}\r\n\
+Port: {port}\r\n\
+Status: {status}\r\n\r\n\
+[H] Hide menu, keep the server running in background\r\n\
+[Q] Quit and stop the server\r\n\r\n",
             url = info.url,
             port = info.port,
             status = status_str

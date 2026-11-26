@@ -241,53 +241,53 @@ const CHAT_HTML: &str = r#"<!DOCTYPE html>
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>zro-rig Chat</title>
+    <title>zro</title>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; }
-        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f5f5f5; height: 100vh; display: flex; flex-direction: column; }
-        header { background: #1a1a2e; color: white; padding: 1rem 2rem; display: flex; justify-content: space-between; align-items: center; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
-        header h1 { font-size: 1.5rem; font-weight: 600; }
-        .status { display: flex; align-items: center; gap: 0.5rem; font-size: 0.875rem; }
-        .status-dot { width: 8px; height: 8px; border-radius: 50%; background: #10b981; }
+        :root { color-scheme: dark; --bg: #12121a; --panel: #1a1a24; --line: #2a2a38; --text: #e5e7eb; --muted: #9ca3af; --accent: #10b981; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; }
+        header { padding: 1rem 2rem; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--line); }
+        .brand { font-size: 1.25rem; font-weight: 600; letter-spacing: 0.05em; }
+        .status { display: flex; align-items: center; gap: 0.5rem; font-size: 0.875rem; color: var(--muted); }
+        .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
         .status-dot.disconnected { background: #ef4444; }
-        main { flex: 1; display: flex; flex-direction: column; max-width: 800px; width: 100%; margin: 0 auto; padding: 1rem; }
+        .nav-link { color: var(--accent); text-decoration: none; font-size: 0.875rem; }
+        .nav-link:hover { text-decoration: underline; }
+        main { flex: 1; display: flex; flex-direction: column; max-width: 800px; width: 100%; margin: 0 auto; padding: 1rem; min-height: 0; }
         #messages { flex: 1; overflow-y: auto; padding: 1rem; display: flex; flex-direction: column; gap: 1rem; }
         .message { display: flex; gap: 0.75rem; max-width: 85%; animation: fadeIn 0.3s ease; }
         @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
         .message.user { align-self: flex-end; flex-direction: row-reverse; }
         .message.assistant { align-self: flex-start; }
         .avatar { width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 0.875rem; font-weight: 600; flex-shrink: 0; }
-        .message.user .avatar { background: #1a1a2e; color: white; }
-        .message.assistant .avatar { background: #10b981; color: white; }
+        .message.user .avatar { background: #2a2a38; color: var(--text); }
+        .message.assistant .avatar { background: var(--accent); color: #0b0b10; }
         .bubble { padding: 0.75rem 1rem; border-radius: 1rem; line-height: 1.5; white-space: pre-wrap; word-wrap: break-word; }
-        .message.user .bubble { background: #1a1a2e; color: white; border-bottom-right-radius: 0.25rem; }
-        .message.assistant .bubble { background: white; color: #1a1a2e; border: 1px solid #e5e7eb; border-bottom-left-radius: 0.25rem; box-shadow: 0 1px 3px rgba(0,0,0,0.05); }
-        .input-area { padding: 1rem; background: white; border-top: 1px solid #e5e7eb; }
+        .message.user .bubble { background: #2a2a38; color: var(--text); border-bottom-right-radius: 0.25rem; }
+        .message.assistant .bubble { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-bottom-left-radius: 0.25rem; }
+        .input-area { padding: 1rem 0 0; border-top: 1px solid var(--line); }
         .input-wrapper { display: flex; gap: 0.5rem; max-width: 800px; margin: 0 auto; }
-        #message-input { flex: 1; padding: 0.75rem 1rem; border: 1px solid #d1d5db; border-radius: 0.5rem; font-size: 1rem; outline: none; transition: border-color 0.2s, box-shadow 0.2s; }
-        #message-input:focus { border-color: #1a1a2e; box-shadow: 0 0 0 3px rgba(26,26,46,0.1); }
-        #send-btn { padding: 0.75rem 1.5rem; background: #1a1a2e; color: white; border: none; border-radius: 0.5rem; font-size: 1rem; font-weight: 500; cursor: pointer; transition: background 0.2s; }
-        #send-btn:hover { background: #0f0f1a; }
-        #send-btn:disabled { background: #9ca3af; cursor: not-allowed; }
-        .session-info { padding: 0.5rem 1rem; background: white; border-bottom: 1px solid #e5e7eb; font-size: 0.75rem; color: #6b7280; max-width: 800px; margin: 0 auto; }
-        .loading { display: inline-block; width: 16px; height: 16px; border: 2px solid #f3f3f3; border-top: 2px solid #1a1a2e; border-radius: 50%; animation: spin 1s linear infinite; margin-left: 0.5rem; vertical-align: middle; }
+        #model { padding: 0.75rem 0.5rem; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 0.5rem; font-size: 0.875rem; max-width: 12rem; }
+        #message-input { flex: 1; padding: 0.75rem 1rem; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 0.5rem; font-size: 1rem; outline: none; transition: border-color 0.2s; }
+        #message-input:focus { border-color: var(--accent); }
+        #send-btn { padding: 0.75rem 1.5rem; background: var(--accent); color: #0b0b10; border: none; border-radius: 0.5rem; font-size: 1rem; font-weight: 600; cursor: pointer; transition: opacity 0.2s; }
+        #send-btn:hover { opacity: 0.85; }
+        #send-btn:disabled { background: var(--line); color: var(--muted); cursor: not-allowed; }
+        .loading { display: inline-block; width: 16px; height: 16px; border: 2px solid var(--line); border-top: 2px solid var(--accent); border-radius: 50%; animation: spin 1s linear infinite; vertical-align: middle; }
         @keyframes spin { to { transform: rotate(360deg); } }
-        .empty-state { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: #9ca3af; text-align: center; padding: 2rem; }
+        .empty-state { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--muted); text-align: center; padding: 2rem; }
         .empty-state svg { width: 64px; height: 64px; margin-bottom: 1rem; opacity: 0.5; }
-        .nav-link { color: #10b981; text-decoration: none; font-size: 0.875rem; margin-left: 1rem; }
-        .nav-link:hover { text-decoration: underline; }
     </style>
 </head>
 <body>
     <header>
-        <h1>zro-rig Chat</h1>
+        <span class="brand">zro</span>
         <div class="status">
             <span class="status-dot" id="status-dot"></span>
             <span id="status-text">Connecting...</span>
             <a href="/settings" class="nav-link">Settings</a>
         </div>
     </header>
-    <div class="session-info" id="session-info">Session: <span id="session-id">-</span></div>
     <main>
         <div id="messages">
             <div class="empty-state" id="empty-state">
@@ -299,6 +299,9 @@ const CHAT_HTML: &str = r#"<!DOCTYPE html>
         </div>
         <div class="input-area">
             <div class="input-wrapper">
+                <select id="model" title="Model">
+                    <option value="">Loading models...</option>
+                </select>
                 <input type="text" id="message-input" placeholder="Type a message..." autocomplete="off">
                 <button id="send-btn">Send</button>
             </div>
@@ -313,7 +316,7 @@ const CHAT_HTML: &str = r#"<!DOCTYPE html>
         const sendBtn = document.getElementById('send-btn');
         const statusDot = document.getElementById('status-dot');
         const statusText = document.getElementById('status-text');
-        const sessionIdEl = document.getElementById('session-id');
+        const modelEl = document.getElementById('model');
         const emptyState = document.getElementById('empty-state');
 
         async function initSession() {
@@ -325,7 +328,6 @@ const CHAT_HTML: &str = r#"<!DOCTYPE html>
                 });
                 const data = await res.json();
                 sessionId = data.session_id;
-                sessionIdEl.textContent = sessionId.slice(0, 8) + '...';
                 updateStatus(true);
             } catch (e) {
                 updateStatus(false);
@@ -388,12 +390,14 @@ const CHAT_HTML: &str = r#"<!DOCTYPE html>
                 const res = await fetch('/api/chat', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ session_id: sessionId, message: content })
+                    body: JSON.stringify({ session_id: sessionId, message: content, model: modelEl.value })
                 });
                 const data = await res.json();
                 removeLoading(loadingDiv);
-                if (data.response) {
-                    addMessage('assistant', data.response);
+                if (!res.ok) {
+                    addMessage('assistant', 'Error: ' + data);
+                } else {
+                    addMessage('assistant', data.response || 'Error: empty response');
                 }
             } catch (e) {
                 removeLoading(loadingDiv);
@@ -401,7 +405,7 @@ const CHAT_HTML: &str = r#"<!DOCTYPE html>
                 console.error('Chat error:', e);
             } finally {
                 isLoading = false;
-                sendBtn.disabled = false;
+                updateStatus(true);
                 inputEl.focus();
             }
         }
@@ -414,7 +418,29 @@ const CHAT_HTML: &str = r#"<!DOCTYPE html>
             }
         });
 
+        // The configured model first, then whatever the provider lists.
+        async function loadModels() {
+            try {
+                const cfg = await (await fetch('/api/config')).json();
+                const res = await fetch('/api/models', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({})
+                });
+                const data = await res.json();
+                const models = data.models || [];
+                if (models.length === 0 && cfg.openai_model) models.push(cfg.openai_model);
+                if (!models.includes(cfg.openai_model) && cfg.openai_model) models.unshift(cfg.openai_model);
+                modelEl.innerHTML = models.map(m => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join('')
+                    || `<option value="${escapeHtml(cfg.openai_model || '')}">${escapeHtml(cfg.openai_model || 'no model')}</option>`;
+                modelEl.value = cfg.openai_model || models[0] || '';
+            } catch (e) {
+                console.error('Failed to load models:', e);
+            }
+        }
+
         initSession();
+        loadModels();
         inputEl.focus();
     </script>
 </body>
@@ -425,47 +451,49 @@ const SETTINGS_HTML: &str = r#"<!DOCTYPE html>
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>zro-rig Settings</title>
+    <title>zro</title>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; }
-        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f5f5f5; min-height: 100vh; display: flex; flex-direction: column; }
-        header { background: #1a1a2e; color: white; padding: 1rem 2rem; display: flex; justify-content: space-between; align-items: center; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
-        header h1 { font-size: 1.5rem; font-weight: 600; }
-        .nav-link { color: #10b981; text-decoration: none; font-size: 0.875rem; }
+        :root { color-scheme: dark; --bg: #12121a; --panel: #1a1a24; --line: #2a2a38; --text: #e5e7eb; --muted: #9ca3af; --accent: #10b981; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; display: flex; flex-direction: column; }
+        header { padding: 1rem 2rem; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--line); }
+        .brand { font-size: 1.25rem; font-weight: 600; letter-spacing: 0.05em; }
+        .nav-link { color: var(--accent); text-decoration: none; font-size: 0.875rem; }
         .nav-link:hover { text-decoration: underline; }
         main { flex: 1; max-width: 600px; width: 100%; margin: 0 auto; padding: 2rem 1rem; }
-        .settings-card { background: white; border-radius: 0.75rem; box-shadow: 0 1px 3px rgba(0,0,0,0.1); padding: 2rem; }
-        .settings-card h2 { font-size: 1.25rem; font-weight: 600; color: #1a1a2e; margin-bottom: 1.5rem; padding-bottom: 0.75rem; border-bottom: 1px solid #e5e7eb; }
+        .settings-card { background: var(--panel); border: 1px solid var(--line); border-radius: 0.75rem; padding: 2rem; }
+        .settings-card h2 { font-size: 1.25rem; font-weight: 600; color: var(--text); margin-bottom: 1.5rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--line); }
         .form-group { margin-bottom: 1.5rem; }
-        .form-group label { display: block; font-size: 0.875rem; font-weight: 500; color: #374151; margin-bottom: 0.5rem; }
+        .form-group label { display: block; font-size: 0.875rem; font-weight: 500; color: var(--text); margin-bottom: 0.5rem; }
         .form-group input[type="text"],
         .form-group input[type="password"] {
-            width: 100%; padding: 0.625rem 0.875rem; border: 1px solid #d1d5db; border-radius: 0.5rem; font-size: 1rem; transition: border-color 0.2s, box-shadow 0.2s;
+            width: 100%; padding: 0.625rem 0.875rem; background: var(--bg); color: var(--text);
+            border: 1px solid var(--line); border-radius: 0.5rem; font-size: 1rem; transition: border-color 0.2s;
         }
-        .form-group input:focus { outline: none; border-color: #1a1a2e; box-shadow: 0 0 0 3px rgba(26,26,46,0.1); }
-        .form-group .help-text { font-size: 0.75rem; color: #9ca3af; margin-top: 0.375rem; }
-        .btn { padding: 0.75rem 1.5rem; border: none; border-radius: 0.5rem; font-size: 1rem; font-weight: 500; cursor: pointer; transition: background 0.2s; }
-        .btn-primary { background: #1a1a2e; color: white; }
-        .btn-primary:hover { background: #0f0f1a; }
-        .btn-secondary { background: #e5e7eb; color: #374151; }
-        .btn-secondary:hover { background: #d1d5db; }
+        .form-group input:focus { outline: none; border-color: var(--accent); }
+        .form-group .help-text { font-size: 0.75rem; color: var(--muted); margin-top: 0.375rem; }
+        .btn { padding: 0.75rem 1.5rem; border: none; border-radius: 0.5rem; font-size: 1rem; font-weight: 500; cursor: pointer; transition: opacity 0.2s; }
+        .btn-primary { background: var(--accent); color: #0b0b10; font-weight: 600; }
+        .btn-primary:hover { opacity: 0.85; }
+        .btn-secondary { background: var(--line); color: var(--text); }
+        .btn-secondary:hover { opacity: 0.8; }
         .btn-group { display: flex; gap: 0.75rem; margin-top: 2rem; }
-        .toast { position: fixed; bottom: 2rem; right: 2rem; padding: 1rem 1.5rem; border-radius: 0.5rem; color: white; font-weight: 500; box-shadow: 0 4px 12px rgba(0,0,0,0.15); transform: translateY(100px); opacity: 0; transition: all 0.3s ease; z-index: 1000; }
+        .toast { position: fixed; bottom: 2rem; right: 2rem; padding: 1rem 1.5rem; border-radius: 0.5rem; color: #0b0b10; font-weight: 600; transform: translateY(100px); opacity: 0; transition: all 0.3s ease; z-index: 1000; }
         .toast.show { transform: translateY(0); opacity: 1; }
-        .toast.success { background: #10b981; }
+        .toast.success { background: var(--accent); }
         .toast.error { background: #ef4444; }
         .section { margin-bottom: 2rem; }
         .section:last-child { margin-bottom: 0; }
         .api-key-wrapper { position: relative; }
         .api-key-wrapper input { padding-right: 3rem; }
-        .toggle-visibility { position: absolute; right: 0.75rem; top: 50%; transform: translateY(-50%); background: none; border: none; color: #6b7280; cursor: pointer; font-size: 0.875rem; }
-        .toggle-visibility:hover { color: #1a1a2e; }
+        .toggle-visibility { position: absolute; right: 0.75rem; top: 50%; transform: translateY(-50%); background: none; border: none; color: var(--muted); cursor: pointer; font-size: 0.875rem; }
+        .toggle-visibility:hover { color: var(--text); }
     </style>
 </head>
 <body>
     <header>
-        <h1>zro-rig Settings</h1>
-        <a href="/" class="nav-link">← Back to Chat</a>
+        <span class="brand">zro</span>
+        <a href="/" class="nav-link">Back to chat</a>
     </header>
     <main>
         <div class="settings-card">
@@ -480,17 +508,9 @@ const SETTINGS_HTML: &str = r#"<!DOCTYPE html>
                     <p class="help-text">Your OpenAI API key. Stored locally in ~/.zro-rig/config.json</p>
                 </div>
                 <div class="form-group">
-                    <label for="model">Model</label>
-                    <select id="model" style="width: 100%; padding: 0.625rem 0.875rem; border: 1px solid #d1d5db; border-radius: 0.5rem; font-size: 1rem;">
-                        <option value="gpt-4o-mini">gpt-4o-mini</option>
-                        <option value="gpt-4o">gpt-4o</option>
-                        <option value="gpt-4-turbo">gpt-4-turbo</option>
-                        <option value="gpt-3.5-turbo">gpt-3.5-turbo</option>
-                    </select>
-                    <p class="help-text">OpenAI model to use for chat completions. Click "Fetch Models" to load available models from the provider.</p>
-                </div>
-                <div class="form-group">
-                    <button type="button" class="btn btn-secondary" onclick="fetchModels()" style="width: auto;">Fetch Models</button>
+                    <label for="model">Default model</label>
+                    <input type="text" id="model" placeholder="gpt-4o-mini" autocomplete="off">
+                    <p class="help-text">Preselected in the chat page; the picker there overrides it per message.</p>
                 </div>
                 <div class="form-group">
                     <label for="provider-url">Provider URL</label>
@@ -524,46 +544,6 @@ const SETTINGS_HTML: &str = r#"<!DOCTYPE html>
             } else {
                 input.type = 'password';
                 btn.textContent = 'Show';
-            }
-        }
-
-        async function fetchModels() {
-            const apiKey = document.getElementById('api-key').value;
-            const providerUrl = document.getElementById('provider-url').value;
-            const modelSelect = document.getElementById('model');
-            
-            if (!apiKey) {
-                showToast('Please enter API key first', 'error');
-                return;
-            }
-            
-            modelSelect.disabled = true;
-            modelSelect.innerHTML = '<option value="">Loading...</option>';
-            
-            try {
-                const res = await fetch('/api/models', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ api_key: apiKey, provider_url: providerUrl })
-                });
-                const data = await res.json();
-                
-                if (data.error) {
-                    showToast('Error: ' + data.error, 'error');
-                    modelSelect.innerHTML = '<option value="gpt-4o-mini">gpt-4o-mini</option>';
-                } else if (data.models.length > 0) {
-                    modelSelect.innerHTML = data.models.map(m => `<option value="${m}">${m}</option>`).join('');
-                    showToast(`Loaded ${data.models.length} models`);
-                } else {
-                    showToast('No models found', 'error');
-                    modelSelect.innerHTML = '<option value="gpt-4o-mini">gpt-4o-mini</option>';
-                }
-            } catch (e) {
-                showToast('Failed to fetch models', 'error');
-                console.error(e);
-                modelSelect.innerHTML = '<option value="gpt-4o-mini">gpt-4o-mini</option>';
-            } finally {
-                modelSelect.disabled = false;
             }
         }
 
