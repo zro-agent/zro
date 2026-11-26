@@ -42,7 +42,6 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/messages", get(api::get_messages))
         .route("/api/config", get(api::get_config))
         .route("/api/config", post(api::update_config))
-        .route("/api/agents", get(api::get_agents).put(api::update_agents))
         .route("/api/workspace", get(api::list_workspace))
         .route("/api/tools", get(api::get_tools))
         .route(

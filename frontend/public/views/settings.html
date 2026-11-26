@@ -3,7 +3,7 @@
     <div class="mb-6 flex items-end justify-between">
       <div>
         <h1 class="text-xl font-semibold tracking-tight">Settings</h1>
-        <p class="text-sm opacity-50">Provider, folder, the main agent, and the extra agents.</p>
+        <p class="text-sm opacity-50">Provider, folder, and the agent.</p>
       </div>
       <button id="close-settings" class="btn btn-ghost btn-sm">Back to chat</button>
     </div>
@@ -12,7 +12,6 @@
       <a class="tab tab-active" data-pane="provider">Provider</a>
       <a class="tab" data-pane="workspace">Workspace</a>
       <a class="tab" data-pane="agent">Main agent</a>
-      <a class="tab" data-pane="agents">Agents</a>
     </nav>
 
     <div data-panel="provider" class="space-y-4">
@@ -71,17 +70,6 @@
       </label>
       <div class="flex justify-end">
         <button id="save-agent" class="btn btn-primary btn-sm">Save agent</button>
-      </div>
-    </div>
-
-    <div data-panel="agents" class="hidden space-y-3">
-      <p class="text-sm opacity-60">
-        Saved experts. The chat still answers with the main agent; these are kept for delegation later.
-      </p>
-      <div id="agent-cards" class="space-y-2"></div>
-      <button id="add-agent" class="btn btn-ghost btn-sm w-full border border-dashed border-base-300">+ Add agent</button>
-      <div class="flex justify-end">
-        <button id="save-agents" class="btn btn-primary btn-sm">Save agents</button>
       </div>
     </div>
 

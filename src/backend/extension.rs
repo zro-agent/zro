@@ -1,4 +1,3 @@
-use crate::backend::agent::AgentProfile;
 use crate::backend::tools::{cap_head, failure, shell};
 use crate::backend::workspace::Workspace;
 use anyhow::{Context, Result};
@@ -12,28 +11,6 @@ use std::time::Duration;
 
 /// Longest an extension tool may run before it is killed.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// Reads every `*/agent.json`. Same rule as tools: a broken file is logged and skipped.
-pub fn load_agents(dir: &Path) -> Vec<AgentProfile> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut found = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path().join("agent.json");
-        if !path.is_file() {
-            continue;
-        }
-        let parsed = std::fs::read_to_string(&path)
-            .context("cannot read agent.json")
-            .and_then(|text| Ok(serde_json::from_str::<AgentProfile>(&text)?));
-        match parsed {
-            Ok(profile) => found.push(profile),
-            Err(error) => tracing::warn!(%error, path = %path.display(), "agent extension skipped"),
-        }
-    }
-    found
-}
 
 /// One folder under `~/.zro-rig/extensions/`.
 #[derive(Debug, Clone, PartialEq)]
@@ -195,21 +172,6 @@ mod tests {
     fn shell_quotes_cannot_break_out() {
         assert_eq!(quote("a b"), "'a b'");
         assert_eq!(quote("it's"), r"'it'\''s'");
-    }
-
-    #[test]
-    fn an_agent_file_is_read_from_its_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("reviewer")).unwrap();
-        std::fs::write(
-            dir.path().join("reviewer/agent.json"),
-            r#"{"id":"reviewer","name":"Reviewer","description":"Reviews Rust","model":"m",
-                "instructions":"Review carefully"}"#,
-        )
-        .unwrap();
-        let agents = super::load_agents(dir.path());
-        assert_eq!(agents.len(), 1);
-        assert_eq!(agents[0].id, "reviewer");
     }
 
     #[test]

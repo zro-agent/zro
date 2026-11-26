@@ -37,8 +37,6 @@ pub struct ChatSession {
     model_name: String,
     agent: Box<dyn Agent>,
     settings: AgentSettings,
-    /// Empty means the main agent; otherwise the id of an agent profile.
-    agent_id: String,
     workspace: Option<Workspace>,
     store: Arc<Store>,
     // Set by a cancel request; the running stream checks it between fragments.
@@ -53,7 +51,6 @@ impl ChatSession {
         model_name: String,
         provider: ProviderConfig,
         settings: AgentSettings,
-        agent_id: String,
         workspace: Option<Workspace>,
         store: Arc<Store>,
     ) -> Self {
@@ -72,7 +69,6 @@ impl ChatSession {
             model_name,
             agent,
             settings,
-            agent_id,
             workspace,
             store,
             cancel,
@@ -204,36 +200,6 @@ impl ChatSession {
         ));
     }
 
-    /// Switches this chat to an agent profile's instructions and model. Returns the model
-    /// the next turn should use, or `None` when the main agent answers.
-    fn apply_profile(
-        &mut self,
-        profiles: &[crate::backend::agent::AgentProfile],
-        requested_model: Option<&str>,
-    ) -> Option<String> {
-        self.agent_id = profiles
-            .iter()
-            .find(|profile| profile.id == self.agent_id)
-            .map(|profile| profile.id.clone())
-            .unwrap_or_default();
-        let Some(profile) = profiles.iter().find(|profile| profile.id == self.agent_id) else {
-            return requested_model.map(str::to_string);
-        };
-        self.settings = AgentSettings {
-            name: profile.name.clone(),
-            description: profile.description.clone(),
-            instructions: profile.instructions.clone(),
-        };
-        self.agent = Box::new(MainAgent::new(
-            self.provider.model(&profile.model),
-            &self.settings,
-            self.workspace.as_ref(),
-            self.cancel.clone(),
-        ));
-        self.model_name = profile.model.clone();
-        Some(profile.model.clone())
-    }
-
     fn set_workspace(&mut self, workspace: Option<Workspace>) {
         self.workspace = workspace;
         self.agent = Box::new(MainAgent::new(
@@ -245,7 +211,6 @@ impl ChatSession {
     }
 
     fn save(&self) -> Result<()> {
-        self.store.update_agent(&self.id, &self.agent_id)?;
         self.store.update_session(
             &self.id,
             &self.title,
@@ -321,7 +286,6 @@ impl ChatManager {
             model.to_string(),
             provider.clone(),
             settings.clone(),
-            String::new(),
             workspace.clone(),
             self.store.clone(),
         );
@@ -330,7 +294,6 @@ impl ChatManager {
             title: default_title(),
             model: model.to_string(),
             workspace: workspace.and_then(|w| w.root().to_str().map(str::to_string)),
-            agent_id: String::new(),
         })?;
         self.sessions
             .write()
@@ -367,7 +330,6 @@ impl ChatManager {
             stored.model,
             provider,
             AgentSettings::default(),
-            stored.agent_id.clone(),
             workspace,
             self.store.clone(),
         );
@@ -389,14 +351,12 @@ impl ChatManager {
         model_name: Option<&str>,
         provider: &ProviderConfig,
         settings: &AgentSettings,
-        profiles: &[crate::backend::agent::AgentProfile],
     ) -> Result<String> {
         let session = self.session(session_id).await?;
         let mut session = session.lock().await;
         // Sessions loaded from disk start with placeholder provider config; refresh it every turn.
         session.apply_settings(provider, settings, self.default_workspace().await.as_ref());
-        let model = session.apply_profile(profiles, model_name);
-        session.send_message(content, model.as_deref()).await
+        session.send_message(content, model_name).await
     }
 
     /// Starts a streamed reply. The returned stream holds the session lock until it
@@ -409,28 +369,11 @@ impl ChatManager {
         provider: &ProviderConfig,
         settings: &AgentSettings,
     ) -> Result<WasmBoxedStream<'static, Result<String, String>>> {
-        self.send_message_stream_for(session_id, content, model_name, provider, settings, &[])
-            .await
-    }
-
-    /// Streams with the instructions and model of the session's agent profile.
-    pub async fn send_message_stream_for(
-        &self,
-        session_id: &str,
-        content: &str,
-        model_name: Option<&str>,
-        provider: &ProviderConfig,
-        settings: &AgentSettings,
-        profiles: &[crate::backend::agent::AgentProfile],
-    ) -> Result<WasmBoxedStream<'static, Result<String, String>>> {
         let session = self.session(session_id).await?;
         let (deltas, cancel) = {
             let mut locked = session.lock().await;
             locked.apply_settings(provider, settings, self.default_workspace().await.as_ref());
-            let model = locked.apply_profile(profiles, model_name);
-            let deltas = locked
-                .send_message_stream(content, model.as_deref())
-                .await?;
+            let deltas = locked.send_message_stream(content, model_name).await?;
             (deltas, locked.cancel.clone())
         };
         let content = content.to_string();
@@ -557,14 +500,6 @@ impl ChatManager {
         Ok(())
     }
 
-    /// Points a chat at an agent profile, or back at the main agent with an empty id.
-    pub async fn set_agent(&self, session_id: &str, agent_id: &str) -> Result<()> {
-        let session = self.session(session_id).await?;
-        let mut session = session.lock().await;
-        session.agent_id = agent_id.trim().to_string();
-        session.save()
-    }
-
     pub async fn set_workspace(&self, session_id: &str, workspace: Option<&str>) -> Result<()> {
         let opened = match workspace.map(str::trim).filter(|path| !path.is_empty()) {
             Some(path) => Some(Workspace::open(path)?),
@@ -632,7 +567,6 @@ mod tests {
                 ..ProviderConfig::default()
             },
             AgentSettings::default(),
-            String::new(),
             None,
             store(),
         );
@@ -653,7 +587,6 @@ mod tests {
             "default".into(),
             ProviderConfig::default(),
             AgentSettings::default(),
-            String::new(),
             None,
             store(),
         );
@@ -785,54 +718,5 @@ mod tests {
                 .unwrap();
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].id, id);
-    }
-
-    #[test]
-    fn a_profile_sets_the_instructions_and_model() {
-        let mut session = ChatSession::new(
-            "id".into(),
-            "title".into(),
-            Vec::new(),
-            "default".into(),
-            test_provider(),
-            AgentSettings::default(),
-            "reviewer".into(),
-            None,
-            store(),
-        );
-        let profile = crate::backend::agent::AgentProfile {
-            id: "reviewer".into(),
-            name: "Reviewer".into(),
-            description: "Reviews code".into(),
-            model: "review-model".into(),
-            instructions: "Only review.".into(),
-        };
-
-        let model = session.apply_profile(std::slice::from_ref(&profile), Some("asked"));
-
-        assert_eq!(model.as_deref(), Some("review-model"));
-        assert_eq!(session.model_name, "review-model");
-        assert_eq!(session.settings.instructions, "Only review.");
-        assert_eq!(session.agent.metadata().name, "Reviewer");
-    }
-
-    #[test]
-    fn an_unknown_profile_falls_back_to_the_main_agent() {
-        let mut session = ChatSession::new(
-            "id".into(),
-            "title".into(),
-            Vec::new(),
-            "default".into(),
-            test_provider(),
-            AgentSettings::default(),
-            "gone".into(),
-            None,
-            store(),
-        );
-
-        let model = session.apply_profile(&[], Some("asked"));
-
-        assert_eq!(model.as_deref(), Some("asked"));
-        assert!(session.agent_id.is_empty());
     }
 }

@@ -61,54 +61,6 @@ pub fn validate_agent_settings(settings: &AgentSettings) -> Result<()> {
     Ok(())
 }
 
-// shortcut: profiles are stored only, connect them to the main agent when delegation is implemented.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct AgentProfile {
-    pub id: String,
-    pub name: String,
-    pub description: String,
-    pub model: String,
-    pub instructions: String,
-}
-
-pub fn validate_agent_profiles(profiles: &[AgentProfile]) -> Result<()> {
-    use std::collections::HashSet;
-
-    anyhow::ensure!(profiles.len() <= 32, "at most 32 agents are allowed");
-    let mut ids = HashSet::new();
-    for profile in profiles {
-        anyhow::ensure!(
-            !profile.id.is_empty()
-                && profile.id.len() <= 64
-                && profile
-                    .id
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-')
-                && profile.id != "main-agent",
-            "agent id is invalid or reserved"
-        );
-        anyhow::ensure!(ids.insert(&profile.id), "agent ids must be unique");
-        anyhow::ensure!(
-            !profile.name.trim().is_empty() && profile.name.chars().count() <= 80,
-            "agent name is required and must be at most 80 characters"
-        );
-        anyhow::ensure!(
-            !profile.description.trim().is_empty() && profile.description.chars().count() <= 500,
-            "agent expertise is required and must be at most 500 characters"
-        );
-        anyhow::ensure!(
-            !profile.model.trim().is_empty() && profile.model.chars().count() <= 200,
-            "agent model is required and must be at most 200 characters"
-        );
-        anyhow::ensure!(
-            !profile.instructions.trim().is_empty()
-                && profile.instructions.chars().count() <= 20_000,
-            "agent instructions are required and must be at most 20,000 characters"
-        );
-    }
-    Ok(())
-}
-
 pub trait Agent: Send + Sync {
     fn metadata(&self) -> &AgentMetadata;
     fn respond<'a>(&'a self, messages: &'a [Message]) -> BoxFuture<'a, Result<String>>;
@@ -224,26 +176,10 @@ impl Agent for MainAgent {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Agent, AgentProfile, AgentSettings, MainAgent, validate_agent_profiles,
-        validate_agent_settings,
-    };
+    use super::{Agent, AgentSettings, MainAgent, validate_agent_settings};
     use futures::StreamExt;
     use rig_agent::test_utils::{MockCompletionModel, MockStreamEvent};
     use rig_core::completion::Message;
-
-    #[test]
-    fn agent_profiles_require_unique_ids_and_valid_fields() {
-        let profile = AgentProfile {
-            id: "research".into(),
-            name: "Research".into(),
-            description: "Research topics".into(),
-            model: "model-combo".into(),
-            instructions: "Research carefully".into(),
-        };
-        assert!(validate_agent_profiles(std::slice::from_ref(&profile)).is_ok());
-        assert!(validate_agent_profiles(&[profile.clone(), profile]).is_err());
-    }
 
     #[test]
     fn agent_settings_require_each_field() {

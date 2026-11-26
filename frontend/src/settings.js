@@ -3,7 +3,6 @@ import { api } from "./lib/api.js";
 export function mountSettings(root, { onSaved }) {
   const $ = (id) => root.querySelector(`#${id}`);
   let maskedKey = "";
-  let agents = [];
   let browsing = "";
   let toastTimer = null;
 
@@ -158,79 +157,10 @@ export function mountSettings(root, { onSaved }) {
     }
   });
 
-  function renderAgents() {
-    const cards = $("agent-cards");
-    cards.replaceChildren();
-    if (!agents.length) {
-      const empty = document.createElement("p");
-      empty.className = "rounded-box border border-dashed border-base-300 px-3 py-6 text-center text-sm opacity-40";
-      empty.textContent = "No extra agents yet.";
-      cards.append(empty);
-      return;
-    }
-    agents = agents.map((agent, index) => ({ ...agent, key: agent.key ?? `agent-${index}-${agent.id}` }));
-    for (const agent of agents) {
-      const card = document.createElement("div");
-      card.className = "rounded-box border border-base-300 p-3";
-      card.innerHTML = `
-        <div class="grid gap-2 sm:grid-cols-2">
-          <label class="form-control"><span class="label-text mb-1 text-[0.65rem] uppercase tracking-wider opacity-50">Name</span>
-            <input class="input input-sm w-full" data-field="name" maxlength="80"></label>
-          <label class="form-control"><span class="label-text mb-1 text-[0.65rem] uppercase tracking-wider opacity-50">Model</span>
-            <input class="input input-sm w-full font-mono" data-field="model"></label>
-          <label class="form-control sm:col-span-2"><span class="label-text mb-1 text-[0.65rem] uppercase tracking-wider opacity-50">Expertise</span>
-            <input class="input input-sm w-full" data-field="description" maxlength="500"></label>
-          <label class="form-control sm:col-span-2"><span class="label-text mb-1 text-[0.65rem] uppercase tracking-wider opacity-50">Instructions</span>
-            <textarea class="textarea textarea-sm w-full font-mono text-xs" rows="4" data-field="instructions"></textarea></label>
-        </div>
-        <div class="mt-2 flex justify-end">
-          <button class="btn btn-ghost btn-xs text-error" data-remove>Remove</button>
-        </div>`;
-      for (const field of ["name", "model", "description", "instructions"]) {
-        const input = card.querySelector(`[data-field=${field}]`);
-        input.value = agent[field] ?? "";
-        input.addEventListener("input", () => {
-          agent[field] = input.value;
-        });
-      }
-      card.querySelector("[data-remove]").addEventListener("click", () => {
-        agents = agents.filter((a) => a !== agent);
-        renderAgents();
-      });
-      cards.append(card);
-    }
-  }
-
-  $("add-agent").addEventListener("click", () => {
-    agents.push({
-      id: `expert-${crypto.randomUUID().slice(0, 8)}`,
-      key: `agent-new-${crypto.randomUUID()}`,
-      name: "",
-      description: "",
-      model: "",
-      instructions: "",
-    });
-    renderAgents();
-  });
-
-  $("save-agents").addEventListener("click", async () => {
-    const payload = agents.map(({ key, ...agent }) => agent);
-    try {
-      await api.saveAgents(payload);
-      agents = await api.agents();
-      renderAgents();
-      toast("Agents saved");
-    } catch (error) {
-      toast(error.message, "error");
-    }
-  });
-
   return {
     async show() {
       try {
         await loadConfig();
-        agents = await api.agents();
-        renderAgents();
         await loadMainAgent();
         showPane("provider");
       } catch (error) {

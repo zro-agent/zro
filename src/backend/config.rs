@@ -1,4 +1,4 @@
-use crate::backend::agent::{AgentProfile, AgentSettings};
+use crate::backend::agent::AgentSettings;
 use crate::backend::provider::ProviderConfig;
 use crate::backend::store::Store;
 use anyhow::Result;
@@ -10,8 +10,6 @@ pub struct AppConfig {
     /// Endpoints the app may talk to. The first one is the default.
     pub providers: Vec<ProviderConfig>,
     pub model: String,
-    #[serde(default)]
-    pub agents: Vec<AgentProfile>,
     #[serde(default)]
     pub main_agent: AgentSettings,
     // Remembers the folder you last picked in the app; each session stores its own copy.
@@ -35,7 +33,6 @@ impl Default for AppConfig {
         Self {
             providers: vec![ProviderConfig::default()],
             model: "gpt-4o-mini".to_string(),
-            agents: Vec::new(),
             main_agent: AgentSettings::default(),
             workspace: None,
         }
@@ -124,12 +121,11 @@ mod tests {
     use super::{AgentSettings, AppConfig};
 
     #[test]
-    fn old_config_defaults_to_no_agent_profiles() {
+    fn an_old_config_still_loads() {
         let config = AppConfig::from_stored(
             serde_json::json!({"openai_api_key":"","openai_model":"m","provider_url":"u"}),
         )
         .unwrap();
-        assert!(config.agents.is_empty());
         assert_eq!(config.main_agent, AgentSettings::default());
     }
 
