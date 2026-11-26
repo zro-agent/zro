@@ -39,6 +39,8 @@ pub struct ChatSession {
     settings: AgentSettings,
     workspace: Option<Workspace>,
     store: Arc<Store>,
+    // Set by a cancel request; the running stream checks it between fragments.
+    cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ChatSession {
@@ -52,10 +54,12 @@ impl ChatSession {
         workspace: Option<Workspace>,
         store: Arc<Store>,
     ) -> Self {
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let agent = Box::new(MainAgent::new(
             config.clone().client().chat(&model_name),
             &settings,
             workspace.as_ref(),
+            cancel.clone(),
         ));
         Self {
             id,
@@ -67,6 +71,7 @@ impl ChatSession {
             settings,
             workspace,
             store,
+            cancel,
         }
     }
 
@@ -93,17 +98,24 @@ impl ChatSession {
         model_name: Option<&str>,
     ) -> Result<WasmBoxedStream<'static, Result<String, String>>> {
         self.select_model(model_name);
+        self.cancel
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         self.agent.respond_stream(&self.history(content)).await
     }
 
     /// Records the user turn and the complete reply, then persists them.
-    pub fn finish_stream(&mut self, content: &str, reply: &str) -> Result<()> {
+    /// An abandoned turn keeps only the question: half an answer is not history.
+    pub fn finish_stream(&mut self, content: &str, reply: &str, cancelled: bool) -> Result<()> {
+        let reply = if cancelled { "" } else { reply };
         self.store.append_turn(&self.id, content, reply)?;
         self.messages.push(ChatMessage {
             id: Uuid::new_v4().to_string(),
             role: "user".to_string(),
             content: content.to_string(),
         });
+        if cancelled {
+            return Ok(());
+        }
         self.messages.push(ChatMessage {
             id: Uuid::new_v4().to_string(),
             role: "assistant".to_string(),
@@ -130,6 +142,7 @@ impl ChatSession {
                     self.config.clone().client().chat(name),
                     &self.settings,
                     self.workspace.as_ref(),
+                    self.cancel.clone(),
                 ));
                 self.model_name = name.to_string();
             }
@@ -183,6 +196,7 @@ impl ChatSession {
             self.config.clone().client().chat(&self.model_name),
             &self.settings,
             self.workspace.as_ref(),
+            self.cancel.clone(),
         ));
     }
 
@@ -192,6 +206,7 @@ impl ChatSession {
             self.config.clone().client().chat(&self.model_name),
             &self.settings,
             self.workspace.as_ref(),
+            self.cancel.clone(),
         ));
     }
 
@@ -239,8 +254,8 @@ impl ChatManager {
         }
     }
 
-    fn default_workspace(&self) -> Option<Workspace> {
-        self.workspace.try_read().ok().and_then(|w| w.clone())
+    pub async fn default_workspace(&self) -> Option<Workspace> {
+        self.workspace.read().await.clone()
     }
 
     /// Switches every chat, open or new, to `workspace`; the next turn uses it.
@@ -264,7 +279,7 @@ impl ChatManager {
         settings: &AgentSettings,
     ) -> Result<String> {
         let id = Uuid::new_v4().to_string();
-        let workspace = self.default_workspace();
+        let workspace = self.default_workspace().await;
         let session = ChatSession::new(
             id.clone(),
             default_title(),
@@ -340,7 +355,7 @@ impl ChatManager {
         let session = self.session(session_id).await?;
         let mut session = session.lock().await;
         // Sessions loaded from disk start with placeholder provider config; refresh it every turn.
-        session.apply_settings(config, settings, self.default_workspace().as_ref());
+        session.apply_settings(config, settings, self.default_workspace().await.as_ref());
         session.send_message(content, model_name).await
     }
 
@@ -355,10 +370,11 @@ impl ChatManager {
         settings: &AgentSettings,
     ) -> Result<WasmBoxedStream<'static, Result<String, String>>> {
         let session = self.session(session_id).await?;
-        let deltas = {
-            let mut session = session.lock().await;
-            session.apply_settings(config, settings, self.default_workspace().as_ref());
-            session.send_message_stream(content, model_name).await?
+        let (deltas, cancel) = {
+            let mut locked = session.lock().await;
+            locked.apply_settings(config, settings, self.default_workspace().await.as_ref());
+            let deltas = locked.send_message_stream(content, model_name).await?;
+            (deltas, locked.cancel.clone())
         };
         let content = content.to_string();
         let mut reply = String::new();
@@ -371,12 +387,25 @@ impl ChatManager {
                         yield Ok(fragment);
                     }
                     Err(error) => {
+                        // Whatever arrived before the failure is still worth keeping.
+                        drop(deltas);
+                        let saved = session
+                            .lock()
+                            .await
+                            .finish_stream(&content, &reply, false);
+                        if let Err(error) = saved {
+                            tracing::warn!(%error, "turn could not be saved");
+                        }
                         yield Err(error);
                         return;
                     }
                 }
             }
-            let saved = session.lock().await.finish_stream(&content, &reply);
+            let cancelled = cancel.load(std::sync::atomic::Ordering::Relaxed);
+            let saved = session
+                .lock()
+                .await
+                .finish_stream(&content, &reply, cancelled);
             if let Err(error) = saved {
                 yield Err(error.to_string());
             }
@@ -433,6 +462,22 @@ impl ChatManager {
             .collect())
     }
 
+    /// Drops a reply the user no longer wants; the stream stops on its next poll.
+    pub async fn cancel_reply(&self, session_id: &str) -> Result<()> {
+        let session = self
+            .sessions
+            .read()
+            .await
+            .get(session_id)
+            .cloned()
+            .ok_or_else(|| anyhow!("Session not found"))?;
+        let session = session.lock().await;
+        session
+            .cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
     pub async fn rename_session(&self, session_id: &str, title: &str) -> Result<()> {
         let title = title.trim();
         anyhow::ensure!(
@@ -468,9 +513,9 @@ impl ChatManager {
     }
 
     pub async fn apply_agent_settings(&self, config: &OpenAIConfig, settings: &AgentSettings) {
+        let workspace = self.default_workspace().await;
         let sessions: Vec<_> = self.sessions.read().await.values().cloned().collect();
         for session in sessions {
-            let workspace = self.default_workspace();
             session
                 .lock()
                 .await
@@ -481,7 +526,6 @@ impl ChatManager {
 
 #[cfg(test)]
 mod tests {
-    use super::Store;
     use super::{AgentSettings, ChatManager, ChatSession};
 
     fn store() -> std::sync::Arc<super::Store> {

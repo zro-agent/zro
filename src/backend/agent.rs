@@ -11,6 +11,10 @@ use rig_core::{
     wasm_compat::WasmBoxedStream,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use super::workspace::Workspace;
 
@@ -118,6 +122,7 @@ pub trait Agent: Send + Sync {
 pub struct MainAgent {
     metadata: AgentMetadata,
     runtime: RigAgent,
+    cancel: Arc<AtomicBool>,
 }
 
 impl MainAgent {
@@ -125,6 +130,7 @@ impl MainAgent {
         model: impl Into<DynModel<Completion>>,
         settings: &AgentSettings,
         workspace: Option<&Workspace>,
+        cancel: Arc<AtomicBool>,
     ) -> Self {
         let model = model.into();
         let metadata = AgentMetadata {
@@ -148,7 +154,11 @@ impl MainAgent {
             })
             .build();
 
-        Self { metadata, runtime }
+        Self {
+            metadata,
+            runtime,
+            cancel,
+        }
     }
 }
 
@@ -172,8 +182,13 @@ impl Agent for MainAgent {
                 .max_turns(16)
                 .history(history.iter().cloned())
                 .stream();
+            let cancel = self.cancel.clone();
             let items = stream! {
                 while let Some(item) = stream.next().await {
+                    // Dropping the stream is the only way to stop a run mid-flight.
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
                     match item {
                         Ok(MultiTurnStreamItem::StreamAssistantItem(
                             Item::Event(StreamEvent::Text { text, .. }),
@@ -249,7 +264,12 @@ mod tests {
             MockStreamEvent::text("answer"),
             MockStreamEvent::final_response(rig_core::completion::Usage::default()),
         ]]);
-        let agent = MainAgent::new(model.clone(), &AgentSettings::default(), None);
+        let agent = MainAgent::new(
+            model.clone(),
+            &AgentSettings::default(),
+            None,
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        );
         let messages = [
             Message::user("old question"),
             Message::assistant("old answer"),

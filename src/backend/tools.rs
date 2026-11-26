@@ -25,6 +25,19 @@ pub fn tools(workspace: &Workspace) -> Vec<DynamicTool> {
     ]
 }
 
+/// What a tool is called and what it does, without binding it to a folder.
+pub fn catalog() -> [(&'static str, &'static str); 4] {
+    [
+        (
+            "read",
+            "Read a file from the workspace, or one window of it.",
+        ),
+        ("bash", "Run a shell command inside the workspace."),
+        ("edit", "Replace one exact snippet in a workspace file."),
+        ("write", "Write a whole file into the workspace."),
+    ]
+}
+
 fn tool(
     name: &str,
     description: &str,

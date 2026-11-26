@@ -37,7 +37,16 @@ fn build_app(store: Arc<Store>, workspace: Option<&Workspace>) -> Result<axum::R
     let data_dir = AppConfig::data_dir();
     let chat_manager =
         Arc::new(ChatManager::new(store.clone())?.with_workspace(workspace.cloned()));
-    let config = AppConfig::load(&store)?;
+    let mut config = AppConfig::load(&store)?;
+    // The folder every agent works in lives in settings, so a restart keeps it.
+    if let Some(path) = config.workspace.clone() {
+        match Workspace::open(&path) {
+            Ok(folder) => config.workspace = Some(folder.root().to_string_lossy().to_string()),
+            Err(error) => {
+                tracing::warn!(%error, folder = %path, "saved workspace is unusable; agents start without one")
+            }
+        }
+    }
     tracing::info!(database = %data_dir.join("data.db").display(), "Sessions and settings loaded");
 
     Ok(create_router(AppState {

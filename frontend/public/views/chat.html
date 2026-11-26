@@ -1,0 +1,66 @@
+<section id="view-chat" class="flex h-full min-h-0">
+  <!-- Chats: a narrow rail that reads like a list of tabs, not a folder tree. -->
+  <aside class="flex w-60 shrink-0 flex-col border-r border-base-300 bg-base-200/60">
+    <div class="p-3">
+      <button id="new-chat" class="btn btn-primary btn-sm w-full justify-start gap-2">
+        <span class="text-base leading-none">+</span> New chat
+      </button>
+    </div>
+    <div class="px-3 pb-1 text-[0.65rem] uppercase tracking-[0.16em] opacity-40">Chats</div>
+    <nav id="chat-list" class="flex-1 overflow-y-auto px-2 pb-3" aria-label="Chats"></nav>
+    <div class="border-t border-base-300 p-2">
+      <button id="open-settings" class="btn btn-ghost btn-sm w-full justify-start gap-2">
+        <span class="opacity-60">⌥</span> Settings
+        <kbd class="kbd kbd-xs ml-auto opacity-50">,</kbd>
+      </button>
+    </div>
+  </aside>
+
+  <div class="flex min-w-0 flex-1 flex-col">
+    <!-- Top strip: where this chat runs, and the model that answers. -->
+    <header class="flex items-center gap-3 border-b border-base-300 px-4 py-2">
+      <h1 id="chat-title" class="truncate text-sm font-medium">New chat</h1>
+      <span id="workspace-chip" class="badge badge-ghost badge-sm max-w-56 gap-1 truncate" title="Workspace">
+        <span class="opacity-50">▸</span><span id="workspace-name" class="truncate">no folder</span>
+      </span>
+      <div class="ml-auto flex items-center gap-2">
+        <select id="model-select" class="select select-sm max-w-56" aria-label="Model"></select>
+        <span id="status" class="tooltip tooltip-bottom" data-tip="connected">
+          <span class="inline-block size-2 rounded-full bg-success"></span>
+        </span>
+      </div>
+    </header>
+
+    <div id="transcript" class="flex-1 overflow-y-auto" aria-live="polite">
+      <div id="empty-state" class="mx-auto flex h-full max-w-2xl flex-col items-center justify-center gap-4 px-6 text-center">
+        <div class="text-2xl font-semibold tracking-tight">zro</div>
+        <p class="max-w-sm text-sm opacity-60">
+          One agent, four tools, one folder. Ask it to read, run, edit or write inside the workspace.
+        </p>
+        <div id="empty-chips" class="flex flex-wrap justify-center gap-2"></div>
+      </div>
+      <div id="turns" class="mx-auto max-w-3xl"></div>
+    </div>
+
+    <!-- Composer: the only place that grows. Everything else stays put. -->
+    <div class="border-t border-base-300 bg-base-200/40 p-3">
+      <div class="mx-auto max-w-3xl">
+        <div class="rounded-box border border-base-300 bg-base-100 focus-within:border-primary/60">
+          <textarea
+            id="composer"
+            rows="1"
+            class="w-full resize-none bg-transparent px-3 pt-2.5 pb-1 text-sm outline-none placeholder:opacity-40"
+            placeholder="Ask, or describe a task…"
+          ></textarea>
+          <div class="flex items-center gap-2 px-2 pb-2">
+            <span class="text-[0.65rem] opacity-40">Enter to send · Shift+Enter for a new line</span>
+            <div class="ml-auto flex items-center gap-1">
+              <button id="stop-reply" class="btn btn-ghost btn-xs hidden">Stop</button>
+              <button id="send" class="btn btn-primary btn-xs px-3">Send</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

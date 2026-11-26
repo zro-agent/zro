@@ -1,0 +1,91 @@
+@import "tailwindcss" source(none);
+@source "../src";
+@source "../public/views";
+@plugin "daisyui" {
+  themes: false;
+}
+
+/* Height comes from the viewport, not from a chain of h-full elements. */
+@layer base {
+  html, body { height: 100dvh; overflow: hidden; }
+  #app { height: 100dvh; }
+}
+
+/* One dark theme, no toggle: amber signal on graphite. */
+@plugin "daisyui/theme" {
+  name: "zro";
+  default: true;
+  color-scheme: dark;
+  --color-base-100: oklch(21% 0.012 265);
+  --color-base-200: oklch(17% 0.012 265);
+  --color-base-300: oklch(26% 0.014 265);
+  --color-base-content: oklch(92% 0.01 265);
+  --color-primary: oklch(78% 0.15 62);
+  --color-primary-content: oklch(20% 0.03 62);
+  --color-secondary: oklch(62% 0.09 250);
+  --color-secondary-content: oklch(98% 0.01 250);
+  --color-accent: oklch(72% 0.13 190);
+  --color-accent-content: oklch(18% 0.02 190);
+  --color-neutral: oklch(28% 0.012 265);
+  --color-neutral-content: oklch(90% 0.01 265);
+  --color-info: oklch(70% 0.1 230);
+  --color-info-content: oklch(18% 0.02 230);
+  --color-success: oklch(72% 0.15 155);
+  --color-success-content: oklch(18% 0.03 155);
+  --color-warning: oklch(80% 0.15 85);
+  --color-warning-content: oklch(20% 0.03 85);
+  --color-error: oklch(68% 0.19 25);
+  --color-error-content: oklch(98% 0.01 25);
+  --radius-selector: 0.5rem;
+  --radius-field: 0.4rem;
+  --radius-box: 0.75rem;
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
+}
+
+/* The one non-daisy accent: a lit rail beside the active chat. */
+.rail-active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.4rem;
+  bottom: 0.4rem;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--color-primary);
+}
+
+/* Streamed text grows; keep the caret on the last line. */
+.caret::after {
+  content: "▍";
+  margin-left: 1px;
+  color: var(--color-primary);
+  animation: blink 1s steps(2, start) infinite;
+}
+@keyframes blink {
+  to { visibility: hidden; }
+}
+
+.turn-user {
+  background: var(--color-base-300);
+}
+
+.prose-chat > :first-child { margin-top: 0; }
+.prose-chat > :last-child { margin-bottom: 0; }
+.prose-chat p, .prose-chat ul, .prose-chat ol, .prose-chat pre, .prose-chat blockquote, .prose-chat table { margin: 0.5rem 0; }
+.prose-chat ul { list-style: disc; padding-left: 1.3rem; }
+.prose-chat ol { list-style: decimal; padding-left: 1.3rem; }
+.prose-chat h1, .prose-chat h2, .prose-chat h3, .prose-chat h4 { margin: 0.8rem 0 0.35rem; font-weight: 600; line-height: 1.3; }
+.prose-chat h1 { font-size: 1.25rem; }
+.prose-chat h2 { font-size: 1.12rem; }
+.prose-chat h3 { font-size: 1.02rem; }
+.prose-chat code { font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.875em; background: var(--color-base-200); border: 1px solid var(--color-base-300); border-radius: 0.3rem; padding: 0.05rem 0.3rem; }
+.prose-chat pre { background: var(--color-base-200); border: 1px solid var(--color-base-300); border-radius: 0.5rem; padding: 0.6rem 0.75rem; overflow-x: auto; }
+.prose-chat pre code { background: none; border: 0; padding: 0; }
+.prose-chat blockquote { border-left: 3px solid var(--color-base-300); padding-left: 0.75rem; opacity: 0.8; }
+.prose-chat a { color: var(--color-primary); text-decoration: underline; }
+.prose-chat table { border-collapse: collapse; display: block; overflow-x: auto; }
+.prose-chat th, .prose-chat td { border: 1px solid var(--color-base-300); padding: 0.3rem 0.55rem; text-align: left; }
+.prose-chat hr { border: 0; border-top: 1px solid var(--color-base-300); margin: 0.8rem 0; }
+.prose-chat img { max-width: 100%; }

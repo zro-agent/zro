@@ -9,8 +9,10 @@ use axum::{
 };
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use tower_http::cors::{Any, CorsLayer};
-use tower_http::services::ServeFile;
+use tower_http::{
+    cors::{Any, CorsLayer},
+    services::ServeDir,
+};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -28,12 +30,9 @@ pub fn create_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(pages::chat_page))
         .route("/settings", get(|| async { Redirect::to("/#settings") }))
-        .route_service(
-            "/vendor/marked.min.js",
-            ServeFile::new("src/web/assets/marked.min.js"),
-        )
         .route("/api/chat", post(api::chat_handler))
         .route("/api/chat/stream", get(api::chat_stream_handler))
+        .route("/api/chat/cancel", post(api::chat_cancel_handler))
         .route("/api/session", post(api::create_session))
         .route("/api/sessions", get(api::list_sessions))
         .route(
@@ -44,6 +43,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/config", get(api::get_config))
         .route("/api/config", post(api::update_config))
         .route("/api/agents", get(api::get_agents).put(api::update_agents))
+        .route("/api/workspace", get(api::list_workspace))
+        .route("/api/tools", get(api::get_tools))
         .route(
             "/api/agent",
             get(api::get_agent_settings).put(api::update_agent_settings),
@@ -52,6 +53,7 @@ pub fn create_router(state: AppState) -> Router {
             "/api/models",
             post(api::list_models).get(api::list_models_saved),
         )
+        .nest_service("/views", ServeDir::new("src/web/views"))
         .layer(cors)
         .with_state(state)
 }

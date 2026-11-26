@@ -127,6 +127,89 @@ pub(super) struct AgentProfilesUpdateRequest {
     agents: Vec<AgentProfile>,
 }
 
+#[derive(Deserialize)]
+pub(super) struct WorkspaceQuery {
+    path: String,
+}
+
+#[derive(Serialize)]
+pub(super) struct WorkspaceListing {
+    path: String,
+    entries: Vec<WorkspaceEntry>,
+}
+
+#[derive(Serialize)]
+pub(super) struct WorkspaceEntry {
+    name: String,
+    directory: bool,
+}
+
+/// Lists one folder so the page can navigate to a workspace instead of typing a path.
+pub(super) async fn list_workspace(
+    Query(query): Query<WorkspaceQuery>,
+) -> Result<Json<WorkspaceListing>, (StatusCode, String)> {
+    let requested = if query.path.trim().is_empty() {
+        "~".to_string()
+    } else {
+        query.path.trim().to_string()
+    };
+    let path = if requested == "~" {
+        std::env::var("HOME").map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?
+    } else {
+        requested
+    };
+    if !std::path::Path::new(&path).is_dir() {
+        return Err((StatusCode::BAD_REQUEST, format!("{path} is not a folder")));
+    }
+
+    let mut entries = Vec::new();
+    let listing = std::fs::read_dir(&path).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    for entry in listing {
+        let entry = entry.map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        entries.push(WorkspaceEntry {
+            name,
+            directory: entry.file_type().is_ok_and(|kind| kind.is_dir()),
+        });
+    }
+    entries.sort_by(|a, b| b.directory.cmp(&a.directory).then(a.name.cmp(&b.name)));
+
+    Ok(Json(WorkspaceListing {
+        path: std::fs::canonicalize(&path)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or(path),
+        entries,
+    }))
+}
+
+#[derive(Serialize)]
+pub(super) struct ToolScope {
+    name: String,
+    description: String,
+}
+
+/// What the agents' four tools can reach, for the settings page to describe.
+pub(super) async fn get_tools(State(state): State<AppState>) -> Json<Vec<ToolScope>> {
+    let folder = state
+        .chat_manager
+        .default_workspace()
+        .await
+        .map(|w| w.root().to_string_lossy().to_string());
+    let reach = folder.unwrap_or_else(|| "no folder chosen yet".to_string());
+    Json(
+        crate::backend::tools::catalog()
+            .into_iter()
+            .map(|(name, description)| ToolScope {
+                name: name.to_string(),
+                description: format!("{description} Scope: {reach}."),
+            })
+            .collect(),
+    )
+}
+
 pub(super) async fn get_agents(State(state): State<AppState>) -> Json<Vec<AgentProfile>> {
     Json(state.config.read().await.agents.clone())
 }
@@ -413,6 +496,25 @@ pub(super) struct ChatStreamQuery {
     model: Option<String>,
 }
 
+/// A request that abandons its response as soon as the reply has started.
+#[derive(Deserialize)]
+pub(super) struct ChatCancelQuery {
+    session_id: String,
+}
+
+pub(super) async fn chat_cancel_handler(
+    State(state): State<AppState>,
+    Query(query): Query<ChatCancelQuery>,
+) -> StatusCode {
+    match state.chat_manager.cancel_reply(&query.session_id).await {
+        Ok(()) => StatusCode::NO_CONTENT,
+        Err(error) => {
+            tracing::warn!(%error, "chat cancel failed");
+            StatusCode::NOT_FOUND
+        }
+    }
+}
+
 /// The same turn as `chat_handler`, sent as SSE: `delta` events carry text as it
 /// arrives, then `done` or `error`.
 pub(super) async fn chat_stream_handler(
@@ -465,16 +567,21 @@ pub(super) async fn chat_stream_handler(
         yield Ok(Event::default().event("session").data(session_id));
         let mut receiver = receiver;
         while let Some(delta) = receiver.recv().await {
-            let event = match delta {
-                // Every fragment becomes its own event, even when it holds newlines.
+            // One event per line: axum allows a single data field per event.
+            let batch: Vec<Event> = match delta {
                 Ok(text) => text
                     .split_inclusive('\n')
-                    .fold(Event::default().event("delta"), |event, line| {
-                        event.data(line.trim_end_matches('\n'))
-                    }),
-                Err(error) => Event::default().event("error").data(error),
+                    .map(|line| {
+                        Event::default()
+                            .event("delta")
+                            .data(line.trim_end_matches('\n'))
+                    })
+                    .collect(),
+                Err(error) => vec![Event::default().event("error").data(error)],
             };
-            yield Ok(event);
+            for event in batch {
+                yield Ok(event);
+            }
         }
         yield Ok(Event::default().event("done").data(""));
     };
