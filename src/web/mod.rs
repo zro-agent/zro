@@ -52,7 +52,7 @@ pub fn create_router(state: AppState) -> Router {
             "/api/models",
             post(api::list_models).get(api::list_models_saved),
         )
-        .nest_service("/views", ServeDir::new("src/web/views"))
+        .nest_service("/views", ServeDir::new("frontend/public/views"))
         .layer(cors)
         .with_state(state)
 }

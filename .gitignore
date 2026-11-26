@@ -1,6 +1,5 @@
 /target
 /frontend/node_modules
 
-# Built frontend, copied from frontend/public/views and `npm run build`
+# Built frontend from `npm run build`
 /src/web/page/
-/src/web/views/
