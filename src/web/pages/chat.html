@@ -240,8 +240,6 @@
                 });
                 if (!res.ok) throw new Error(await res.text());
                 const data = await res.json();
-                updateStatus(true);
-                document.getElementById('workspace-path').value = '';
                 await openSession(data.session_id);
                 return true;
             } catch (e) {
@@ -251,7 +249,7 @@
             }
         }
 
-        // A reload keeps the chat you were on; only "New chat" makes another one.
+        // A reload keeps the chat you were on; with no chat saved it shows the empty state.
         async function startSession() {
             sessionId = localStorage.getItem('zroSession');
             try {
@@ -259,15 +257,14 @@
                 if (!res.ok) throw new Error(await res.text());
                 const sessions = await res.json();
                 const existing = sessions.find(session => session.id === sessionId) || sessions[0];
-                if (existing) {
-                    await openSession(existing.id);
-                    return true;
+                if (!existing) {
+                    resetChat();
+                    return;
                 }
-                return await createSession();
+                await openSession(existing.id);
             } catch (e) {
                 updateStatus(false);
                 console.error('Failed to load chats:', e);
-                return false;
             }
         }
 
@@ -367,21 +364,23 @@
             }
         }
 
+        // Back to no chat: the next message starts one.
+        function resetChat() {
+            sessionId = null;
+            sessionTitle = '';
+            localStorage.removeItem('zroSession');
+            clearConversation();
+            document.getElementById('workspace-path').value = '';
+            updateStatus(true);
+            renderTitle();
+        }
+
         async function deleteSession(id, title) {
             if (!window.confirm(`Delete "${title}"? This cannot be undone.`)) return;
             try {
                 const res = await fetch(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
                 if (!res.ok) throw new Error(await res.text());
-                if (id === sessionId) {
-                    // Deleting the open chat leaves an empty view; the next message creates a chat.
-                    sessionId = null;
-                    sessionTitle = '';
-                    localStorage.removeItem('zroSession');
-                    clearConversation();
-                    document.getElementById('workspace-path').value = '';
-                    updateStatus(true);
-                    renderTitle();
-                }
+                if (id === sessionId) resetChat();
                 await loadSessions();
                 showToast('Chat deleted.');
             } catch (e) {
@@ -654,12 +653,10 @@
                     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(config)
                 });
                 if (!res.ok) throw new Error(await res.text());
-                clearConversation();
-                sessionId = null;
-                localStorage.removeItem('zroSession');
-                const sessionReady = await createSession();
+                resetChat();
                 loadModels();
-                showToast(sessionReady ? 'Settings saved; started a new chat.' : 'Settings saved, but chat could not reconnect.', sessionReady ? 'success' : 'error');
+                await loadSessions();
+                showToast('Settings saved; the next message starts a new chat.');
             } catch (e) {
                 showToast('Error: ' + e.message, 'error');
                 console.error(e);
