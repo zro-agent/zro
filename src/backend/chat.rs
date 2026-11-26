@@ -1,15 +1,10 @@
-use rig_core::{
-    completion::{CompletionRequest, Message, message::UserContent},
-    driver::Model,
-    providers::openai::OpenAIConfig,
-};
+use crate::backend::agent::{Agent, MainAgent};
+use rig_core::{completion::{Message, message::UserContent}, providers::openai::OpenAIConfig};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
-
-type ChatModel = Model<rig_core::providers::openai::wire::Chat>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
@@ -18,13 +13,12 @@ pub struct ChatMessage {
     pub content: String,
 }
 
-#[derive(Debug, Clone)]
 pub struct ChatSession {
     pub id: String,
     pub messages: Vec<ChatMessage>,
     config: OpenAIConfig,
     model_name: String,
-    model: ChatModel,
+    agent: Box<dyn Agent>,
 }
 
 impl ChatSession {
@@ -32,12 +26,13 @@ impl ChatSession {
         let config = OpenAIConfig::new(api_key)
             .with_base_url(provider_url);
         let model = config.clone().client().chat(model_name);
+        let agent = Box::new(MainAgent::new(model));
         Ok(Self {
             id: Uuid::new_v4().to_string(),
             messages: Vec::new(),
             config,
             model_name: model_name.to_string(),
-            model,
+            agent,
         })
     }
 
@@ -51,7 +46,7 @@ impl ChatSession {
     fn select_model(&mut self, model_name: Option<&str>) {
         if let Some(name) = model_name.filter(|name| !name.is_empty()) {
             if name != self.model_name {
-                self.model = self.config.clone().client().chat(name);
+                self.agent = Box::new(MainAgent::new(self.config.clone().client().chat(name)));
                 self.model_name = name.to_string();
             }
         }
@@ -72,16 +67,8 @@ impl ChatSession {
             }
         }).collect();
 
-        let request = CompletionRequest::from(history)
-            .preamble("You are a helpful AI assistant.")
-            .additional_params(serde_json::json!({"stream": false}));
-
-        let response = self.model.call(request).await?;
-
-        let response_text = response.choice.first()
-            .and_then(|c| c.as_text())
-            .unwrap_or_default()
-            .to_string();
+        tracing::debug!(agent_id = %self.agent.metadata().id, "Running chat agent");
+        let response_text = self.agent.respond(&history).await?;
 
         self.messages.push(ChatMessage {
             id: Uuid::new_v4().to_string(),

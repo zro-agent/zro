@@ -1,3 +1,4 @@
+use crate::backend::agent::AgentProfile;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -7,6 +8,8 @@ pub struct AppConfig {
     pub openai_api_key: String,
     pub openai_model: String,
     pub provider_url: String,
+    #[serde(default)]
+    pub agents: Vec<AgentProfile>,
 }
 
 impl Default for AppConfig {
@@ -15,6 +18,7 @@ impl Default for AppConfig {
             openai_api_key: String::new(),
             openai_model: "gpt-4o-mini".to_string(),
             provider_url: "https://api.openai.com/v1".to_string(),
+            agents: Vec::new(),
         }
     }
 }
@@ -48,3 +52,17 @@ impl AppConfig {
 
 pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 20099;
+
+#[cfg(test)]
+mod tests {
+    use super::AppConfig;
+
+    #[test]
+    fn old_config_defaults_to_no_agent_profiles() {
+        let config: AppConfig = serde_json::from_str(
+            r#"{"openai_api_key":"","openai_model":"m","provider_url":"u"}"#,
+        )
+        .unwrap();
+        assert!(config.agents.is_empty());
+    }
+}

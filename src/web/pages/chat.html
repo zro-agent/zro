@@ -10,12 +10,15 @@
         body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; }
         header { padding: 1rem 2rem; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--line); }
         .brand { font-size: 1.25rem; font-weight: 600; letter-spacing: 0.05em; }
-        .status { display: flex; align-items: center; gap: 0.5rem; font-size: 0.875rem; color: var(--muted); }
+        .header-right, .status, .nav { display: flex; align-items: center; gap: 0.75rem; }
+        .status { font-size: 0.875rem; color: var(--muted); }
         .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
         .status-dot.disconnected { background: #ef4444; }
-        .nav-link { color: var(--accent); text-decoration: none; font-size: 0.875rem; }
-        .nav-link:hover { text-decoration: underline; }
+        .nav-button { background: none; border: 1px solid var(--line); color: var(--text); padding: 0.4rem 0.75rem; border-radius: 0.4rem; cursor: pointer; }
+        .nav-button.active { border-color: var(--accent); color: var(--accent); }
         main { flex: 1; display: flex; flex-direction: column; max-width: 800px; width: 100%; margin: 0 auto; padding: 1rem; min-height: 0; }
+        .hidden { display: none !important; }
+        #settings-view { overflow-y: auto; display: block; }
         #messages { flex: 1; overflow-y: auto; padding: 1rem; display: flex; flex-direction: column; gap: 1rem; }
         .message { display: flex; gap: 0.75rem; max-width: 85%; animation: fadeIn 0.3s ease; }
         @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
@@ -29,7 +32,7 @@
         .message.assistant .bubble { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-bottom-left-radius: 0.25rem; }
         .input-area { padding: 1rem 0 0; border-top: 1px solid var(--line); }
         .input-wrapper { display: flex; gap: 0.5rem; max-width: 800px; margin: 0 auto; }
-        #model { padding: 0.75rem 0.5rem; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 0.5rem; font-size: 0.875rem; max-width: 12rem; }
+        #chat-model { padding: 0.75rem 0.5rem; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 0.5rem; font-size: 0.875rem; max-width: 12rem; }
         #message-input { flex: 1; padding: 0.75rem 1rem; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 0.5rem; font-size: 1rem; outline: none; transition: border-color 0.2s; }
         #message-input:focus { border-color: var(--accent); }
         #send-btn { padding: 0.75rem 1.5rem; background: var(--accent); color: #0b0b10; border: none; border-radius: 0.5rem; font-size: 1rem; font-weight: 600; cursor: pointer; transition: opacity 0.2s; }
@@ -39,18 +42,49 @@
         @keyframes spin { to { transform: rotate(360deg); } }
         .empty-state { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--muted); text-align: center; padding: 2rem; }
         .empty-state svg { width: 64px; height: 64px; margin-bottom: 1rem; opacity: 0.5; }
+        .settings-card { background: var(--panel); border: 1px solid var(--line); border-radius: 0.75rem; padding: 1.5rem; }
+        .settings-card h2 { font-size: 1.15rem; font-weight: 600; margin-bottom: 1rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--line); }
+        .section { margin-bottom: 2rem; }
+        .section:last-child { margin-bottom: 0; }
+        .form-group { margin-bottom: 1rem; }
+        .form-group label { display: block; font-size: 0.875rem; font-weight: 500; margin-bottom: 0.5rem; }
+        .form-group input[type="text"], .form-group input[type="password"], .form-group textarea { width: 100%; padding: 0.625rem 0.875rem; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 0.5rem; font: inherit; }
+        .form-group textarea { min-height: 7rem; resize: vertical; }
+        .form-group input:focus, .form-group textarea:focus { outline: none; border-color: var(--accent); }
+        .help-text { font-size: 0.75rem; color: var(--muted); margin: 0.35rem 0 1rem; }
+        .btn { padding: 0.65rem 1rem; border: none; border-radius: 0.5rem; font-size: 0.9rem; font-weight: 500; cursor: pointer; }
+        .btn-primary { background: var(--accent); color: #0b0b10; font-weight: 600; }
+        .btn-secondary { background: var(--line); color: var(--text); }
+        .btn-group { display: flex; gap: 0.75rem; margin-top: 1rem; }
+        .agent-card { border: 1px solid var(--line); border-radius: 0.5rem; padding: 1rem; margin-bottom: 1rem; }
+        .agent-card h3 { font-size: 1rem; margin-bottom: 1rem; }
+        .agent-empty { color: var(--muted); font-size: 0.875rem; margin-bottom: 1rem; }
+        .api-key-wrapper { position: relative; }
+        .api-key-wrapper input { padding-right: 3rem !important; }
+        .toggle-visibility { position: absolute; right: 0.75rem; top: 50%; transform: translateY(-50%); background: none; border: none; color: var(--muted); cursor: pointer; }
+        .toast { position: fixed; bottom: 2rem; right: 2rem; padding: 1rem 1.5rem; border-radius: 0.5rem; color: #0b0b10; font-weight: 600; transform: translateY(100px); opacity: 0; transition: all 0.3s ease; z-index: 1000; }
+        .toast.show { transform: translateY(0); opacity: 1; }
+        .toast.success { background: var(--accent); }
+        .toast.error { background: #ef4444; }
+        @media (max-width: 640px) { header { padding: 0.75rem 1rem; } .status { display: none; } .input-wrapper { flex-wrap: wrap; } #chat-model { max-width: 100%; } }
     </style>
 </head>
 <body>
     <header>
         <span class="brand">zro</span>
-        <div class="status">
-            <span class="status-dot" id="status-dot"></span>
-            <span id="status-text">Connecting...</span>
-            <a href="/settings" class="nav-link">Settings</a>
+        <div class="header-right">
+            <div class="status">
+                <span class="status-dot" id="status-dot"></span>
+                <span id="status-text">Connecting...</span>
+            </div>
+            <nav class="nav">
+                <button type="button" id="chat-tab" class="nav-button">Chat</button>
+                <button type="button" id="settings-tab" class="nav-button">Settings</button>
+            </nav>
         </div>
     </header>
-    <main>
+
+    <main id="chat-view" class="view">
         <div id="messages">
             <div class="empty-state" id="empty-state">
                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -61,25 +95,90 @@
         </div>
         <div class="input-area">
             <div class="input-wrapper">
-                <select id="model" title="Model">
-                    <option value="">Loading models...</option>
-                </select>
+                <select id="chat-model" title="Model"><option value="">Loading models...</option></select>
                 <input type="text" id="message-input" placeholder="Type a message..." autocomplete="off">
                 <button id="send-btn">Send</button>
             </div>
         </div>
     </main>
+
+    <main id="settings-view" class="view hidden">
+        <div class="settings-card">
+            <section class="section">
+                <h2>Provider</h2>
+                <div class="form-group">
+                    <label for="api-key">API key</label>
+                    <div class="api-key-wrapper">
+                        <input type="password" id="api-key" placeholder="sk-..." autocomplete="off">
+                        <button type="button" class="toggle-visibility" onclick="toggleApiKey()">Show</button>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label for="default-model">Default model</label>
+                    <input type="text" id="default-model" placeholder="gpt-4o-mini" autocomplete="off">
+                </div>
+                <div class="form-group">
+                    <label for="provider-url">Provider URL</label>
+                    <input type="text" id="provider-url" placeholder="https://api.openai.com/v1">
+                </div>
+            </section>
+            <section class="section">
+                <h2>Additional agents</h2>
+                <p class="help-text">Profiles are saved locally. Main-agent delegation is not enabled yet.</p>
+                <div id="agents-list"></div>
+                <div class="btn-group">
+                    <button type="button" class="btn btn-secondary" onclick="addAgent()">Add agent</button>
+                    <button type="button" class="btn btn-primary" onclick="saveAgents()">Save agents</button>
+                </div>
+            </section>
+            <div class="btn-group">
+                <button type="button" class="btn btn-primary" onclick="saveConfig()">Save provider settings</button>
+                <button type="button" class="btn btn-secondary" onclick="loadSettings()">Reload</button>
+            </div>
+        </div>
+    </main>
+
+    <div class="toast" id="toast"></div>
     <script>
         let sessionId = null;
         let isLoading = false;
+        let settingsLoaded = false;
+        let agentProfiles = [];
 
         const messagesEl = document.getElementById('messages');
         const inputEl = document.getElementById('message-input');
         const sendBtn = document.getElementById('send-btn');
         const statusDot = document.getElementById('status-dot');
         const statusText = document.getElementById('status-text');
-        const modelEl = document.getElementById('model');
+        const modelEl = document.getElementById('chat-model');
         const emptyState = document.getElementById('empty-state');
+        const chatView = document.getElementById('chat-view');
+        const settingsView = document.getElementById('settings-view');
+        const toast = document.getElementById('toast');
+
+        function showToast(message, type = 'success') {
+            toast.textContent = message;
+            toast.className = `toast ${type} show`;
+            setTimeout(() => toast.classList.remove('show'), 3000);
+        }
+
+        function showView(view, updateHash = true) {
+            const isSettings = view === 'settings';
+            chatView.classList.toggle('hidden', isSettings);
+            settingsView.classList.toggle('hidden', !isSettings);
+            document.getElementById('chat-tab').classList.toggle('active', !isSettings);
+            document.getElementById('settings-tab').classList.toggle('active', isSettings);
+            if (updateHash) {
+                const hash = isSettings ? '#settings' : '#chat';
+                if (location.hash !== hash) history.replaceState(null, '', hash);
+            }
+            if (isSettings && !settingsLoaded) loadSettings();
+            if (!isSettings) inputEl.focus();
+        }
+
+        document.getElementById('chat-tab').addEventListener('click', () => showView('chat'));
+        document.getElementById('settings-tab').addEventListener('click', () => showView('settings'));
+        window.addEventListener('hashchange', () => showView(location.hash === '#settings' ? 'settings' : 'chat', false));
 
         async function initSession() {
             try {
@@ -88,12 +187,15 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({})
                 });
+                if (!res.ok) throw new Error(await res.text());
                 const data = await res.json();
                 sessionId = data.session_id;
                 updateStatus(true);
+                return true;
             } catch (e) {
                 updateStatus(false);
                 console.error('Failed to create session:', e);
+                return false;
             }
         }
 
@@ -103,14 +205,17 @@
             sendBtn.disabled = !connected || isLoading;
         }
 
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
         function addMessage(role, content) {
             emptyState.style.display = 'none';
             const msgDiv = document.createElement('div');
             msgDiv.className = `message ${role}`;
-            msgDiv.innerHTML = `
-                <div class="avatar">${role === 'user' ? 'You' : 'AI'}</div>
-                <div class="bubble">${escapeHtml(content)}</div>
-            `;
+            msgDiv.innerHTML = `<div class="avatar">${role === 'user' ? 'You' : 'AI'}</div><div class="bubble">${escapeHtml(content)}</div>`;
             messagesEl.appendChild(msgDiv);
             messagesEl.scrollTop = messagesEl.scrollHeight;
         }
@@ -118,51 +223,34 @@
         function showLoading() {
             const loadingDiv = document.createElement('div');
             loadingDiv.className = 'message assistant loading-msg';
-            loadingDiv.innerHTML = `
-                <div class="avatar">AI</div>
-                <div class="bubble"><span class="loading"></span></div>
-            `;
+            loadingDiv.innerHTML = '<div class="avatar">AI</div><div class="bubble"><span class="loading"></span></div>';
             messagesEl.appendChild(loadingDiv);
             messagesEl.scrollTop = messagesEl.scrollHeight;
             return loadingDiv;
         }
 
-        function removeLoading(loadingDiv) {
-            loadingDiv.remove();
-        }
-
-        function escapeHtml(text) {
-            const div = document.createElement('div');
-            div.textContent = text;
-            return div.innerHTML;
-        }
-
         async function sendMessage() {
             const content = inputEl.value.trim();
             if (!content || isLoading || !sessionId) return;
-
             isLoading = true;
             sendBtn.disabled = true;
             inputEl.value = '';
-
             addMessage('user', content);
             const loadingDiv = showLoading();
-
             try {
                 const res = await fetch('/api/chat', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ session_id: sessionId, message: content, model: modelEl.value })
                 });
-                removeLoading(loadingDiv);
-                if (!res.ok) {
-                    addMessage('assistant', 'Error: ' + await res.text());
-                } else {
+                loadingDiv.remove();
+                if (!res.ok) addMessage('assistant', 'Error: ' + await res.text());
+                else {
                     const data = await res.json();
                     addMessage('assistant', data.response || 'Error: empty response');
                 }
             } catch (e) {
-                removeLoading(loadingDiv);
+                loadingDiv.remove();
                 addMessage('assistant', 'Error: Failed to get response');
                 console.error('Chat error:', e);
             } finally {
@@ -173,14 +261,13 @@
         }
 
         sendBtn.addEventListener('click', sendMessage);
-        inputEl.addEventListener('keydown', (e) => {
+        inputEl.addEventListener('keydown', e => {
             if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 sendMessage();
             }
         });
 
-        // The configured model first, then whatever the provider lists.
         async function loadModels() {
             try {
                 const cfg = await (await fetch('/api/config')).json();
@@ -191,7 +278,7 @@
                 });
                 const data = await res.json();
                 const models = data.models || [];
-                if (models.length === 0 && cfg.openai_model) models.push(cfg.openai_model);
+                if (!models.length && cfg.openai_model) models.push(cfg.openai_model);
                 if (!models.includes(cfg.openai_model) && cfg.openai_model) models.unshift(cfg.openai_model);
                 modelEl.innerHTML = models.map(m => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join('')
                     || `<option value="${escapeHtml(cfg.openai_model || '')}">${escapeHtml(cfg.openai_model || 'no model')}</option>`;
@@ -201,6 +288,154 @@
             }
         }
 
+        function toggleApiKey() {
+            const input = document.getElementById('api-key');
+            const button = document.querySelector('.toggle-visibility');
+            input.type = input.type === 'password' ? 'text' : 'password';
+            button.textContent = input.type === 'password' ? 'Show' : 'Hide';
+        }
+
+        function addAgentField(card, profile, index, field, labelText, multiline = false, required = false, maxLength) {
+            const group = document.createElement('div');
+            group.className = 'form-group';
+            const inputId = `agent-${index}-${field}`;
+            const label = document.createElement('label');
+            label.htmlFor = inputId;
+            label.textContent = labelText;
+            const input = document.createElement(multiline ? 'textarea' : 'input');
+            if (!multiline) input.type = 'text';
+            input.id = inputId;
+            input.value = profile[field] || '';
+            input.dataset.agentField = field;
+            input.required = required;
+            input.maxLength = maxLength;
+            group.append(label, input);
+            card.append(group);
+        }
+
+        function renderAgents() {
+            const list = document.getElementById('agents-list');
+            list.replaceChildren();
+            if (!agentProfiles.length) {
+                const empty = document.createElement('p');
+                empty.className = 'agent-empty';
+                empty.textContent = 'No additional agents configured.';
+                list.append(empty);
+                return;
+            }
+            agentProfiles.forEach((profile, index) => {
+                const card = document.createElement('div');
+                card.className = 'agent-card';
+                card.dataset.agentId = profile.id;
+                const heading = document.createElement('h3');
+                heading.textContent = `Agent ${index + 1}`;
+                card.append(heading);
+                addAgentField(card, profile, index, 'name', 'Name', false, true, 80);
+                addAgentField(card, profile, index, 'description', 'Expertise', false, true, 500);
+                addAgentField(card, profile, index, 'model', 'Model', false, true, 200);
+                addAgentField(card, profile, index, 'instructions', 'Instructions', true, true, 20000);
+                const remove = document.createElement('button');
+                remove.type = 'button';
+                remove.className = 'btn btn-secondary';
+                remove.textContent = 'Remove agent';
+                remove.addEventListener('click', () => {
+                    agentProfiles = agentProfiles.filter(agent => agent.id !== profile.id);
+                    renderAgents();
+                });
+                card.append(remove);
+                list.append(card);
+            });
+        }
+
+        function addAgent() {
+            if (agentProfiles.length >= 32) {
+                showToast('At most 32 agents are allowed.', 'error');
+                return;
+            }
+            agentProfiles.push({
+                id: crypto.randomUUID(), name: '', description: '',
+                model: document.getElementById('default-model').value || 'gpt-4o-mini', instructions: ''
+            });
+            renderAgents();
+        }
+
+        async function saveAgents() {
+            const profiles = Array.from(document.querySelectorAll('.agent-card'), card => {
+                const value = field => card.querySelector(`[data-agent-field="${field}"]`).value;
+                return {
+                    id: card.dataset.agentId, name: value('name'), description: value('description'),
+                    model: value('model'), instructions: value('instructions')
+                };
+            });
+            if (profiles.some(a => !a.name.trim() || !a.description.trim() || !a.model.trim() || !a.instructions.trim())) {
+                showToast('Each agent needs a name, expertise, model, and instructions.', 'error');
+                return;
+            }
+            try {
+                const res = await fetch('/api/agents', {
+                    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ agents: profiles })
+                });
+                const body = await res.text();
+                if (!res.ok) throw new Error(body || 'Failed to save agents');
+                agentProfiles = JSON.parse(body);
+                renderAgents();
+                showToast('Agents saved!');
+            } catch (e) {
+                showToast('Error: ' + e.message, 'error');
+                console.error(e);
+            }
+        }
+
+        async function loadSettings() {
+            try {
+                const [configRes, agentsRes] = await Promise.all([fetch('/api/config'), fetch('/api/agents')]);
+                if (!configRes.ok || !agentsRes.ok) throw new Error('Request failed');
+                const config = await configRes.json();
+                agentProfiles = await agentsRes.json();
+                document.getElementById('api-key').value = config.openai_api_key || '';
+                document.getElementById('default-model').value = config.openai_model || 'gpt-4o-mini';
+                document.getElementById('provider-url').value = config.provider_url || 'https://api.openai.com/v1';
+                renderAgents();
+                settingsLoaded = true;
+            } catch (e) {
+                showToast('Failed to load settings', 'error');
+                console.error(e);
+            }
+        }
+
+        function clearConversation() {
+            messagesEl.querySelectorAll('.message').forEach(message => message.remove());
+            emptyState.style.display = '';
+        }
+
+        async function saveConfig() {
+            if (isLoading) {
+                showToast('Wait for the current response to finish before saving.', 'error');
+                return;
+            }
+            const config = {
+                openai_api_key: document.getElementById('api-key').value,
+                openai_model: document.getElementById('default-model').value,
+                provider_url: document.getElementById('provider-url').value
+            };
+            try {
+                const res = await fetch('/api/config', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(config)
+                });
+                if (!res.ok) throw new Error(await res.text());
+                clearConversation();
+                sessionId = null;
+                const sessionReady = await initSession();
+                loadModels();
+                showToast(sessionReady ? 'Settings saved; started a new chat.' : 'Settings saved, but chat could not reconnect.', sessionReady ? 'success' : 'error');
+            } catch (e) {
+                showToast('Error: ' + e.message, 'error');
+                console.error(e);
+            }
+        }
+
+        showView(location.hash === '#settings' ? 'settings' : 'chat', false);
         initSession();
         loadModels();
         inputEl.focus();

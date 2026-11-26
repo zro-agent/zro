@@ -1,5 +1,8 @@
 use super::AppState;
-use crate::backend::chat::ChatMessage;
+use crate::backend::{
+    agent::{AgentProfile, validate_agent_profiles},
+    chat::ChatMessage,
+};
 use axum::{
     extract::{Query, State},
     http::StatusCode,
@@ -74,6 +77,33 @@ pub(super) async fn update_config(
         openai_model: config.openai_model.clone(),
         provider_url: config.provider_url.clone(),
     }))
+}
+
+#[derive(Deserialize)]
+pub(super) struct AgentProfilesUpdateRequest {
+    agents: Vec<AgentProfile>,
+}
+
+pub(super) async fn get_agents(State(state): State<AppState>) -> Json<Vec<AgentProfile>> {
+    Json(state.config.read().await.agents.clone())
+}
+
+pub(super) async fn update_agents(
+    State(state): State<AppState>,
+    Json(req): Json<AgentProfilesUpdateRequest>,
+) -> Result<Json<Vec<AgentProfile>>, (StatusCode, String)> {
+    validate_agent_profiles(&req.agents)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+
+    let mut config = state.config.write().await;
+    let mut updated = config.clone();
+    updated.agents = req.agents;
+    updated
+        .save()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    *config = updated;
+
+    Ok(Json(config.agents.clone()))
 }
 
 #[derive(Deserialize)]
