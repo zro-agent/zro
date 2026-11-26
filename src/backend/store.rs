@@ -10,6 +10,8 @@ pub struct StoredSession {
     pub title: String,
     pub model: String,
     pub workspace: Option<String>,
+    /// Which agent answers in this session; empty means the main agent.
+    pub agent_id: String,
 }
 
 pub struct Store {
@@ -28,6 +30,7 @@ impl Store {
                  title TEXT NOT NULL,
                  model TEXT NOT NULL,
                  workspace TEXT,
+                 agent_id TEXT NOT NULL DEFAULT '',
                  created_at INTEGER NOT NULL DEFAULT (unixepoch())
              );
              CREATE TABLE IF NOT EXISTS messages (
@@ -43,6 +46,20 @@ impl Store {
                  value TEXT NOT NULL
              );",
         )?;
+        // Databases created before agents existed have no column; add it in place.
+        connection
+            .execute(
+                "ALTER TABLE sessions ADD COLUMN agent_id TEXT NOT NULL DEFAULT ''",
+                [],
+            )
+            .or_else(|error| match error {
+                rusqlite::Error::SqliteFailure(_, Some(ref message))
+                    if message.contains("duplicate column name") =>
+                {
+                    Ok(0)
+                }
+                other => Err(other),
+            })?;
         let store = Self {
             connection: Mutex::new(connection),
         };
@@ -58,7 +75,7 @@ impl Store {
     pub fn list_sessions(&self) -> Result<Vec<StoredSession>> {
         let connection = self.lock();
         let mut statement = connection.prepare(
-            "SELECT id, title, model, workspace FROM sessions ORDER BY lower(title), created_at",
+            "SELECT id, title, model, workspace, agent_id FROM sessions ORDER BY lower(title), created_at",
         )?;
         let rows = statement.query_map([], |row| {
             Ok(StoredSession {
@@ -66,6 +83,7 @@ impl Store {
                 title: row.get(1)?,
                 model: row.get(2)?,
                 workspace: row.get(3)?,
+                agent_id: row.get(4)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -83,8 +101,14 @@ impl Store {
 
     pub fn insert_session(&self, session: &StoredSession) -> Result<()> {
         self.lock().execute(
-            "INSERT INTO sessions (id, title, model, workspace) VALUES (?1, ?2, ?3, ?4)",
-            params![session.id, session.title, session.model, session.workspace],
+            "INSERT INTO sessions (id, title, model, workspace, agent_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                session.id,
+                session.title,
+                session.model,
+                session.workspace,
+                session.agent_id
+            ],
         )?;
         Ok(())
     }
@@ -93,6 +117,14 @@ impl Store {
         self.lock().execute(
             "UPDATE sessions SET title = ?2, workspace = ?3 WHERE id = ?1",
             params![id, title, workspace],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_agent(&self, id: &str, agent_id: &str) -> Result<()> {
+        self.lock().execute(
+            "UPDATE sessions SET agent_id = ?2 WHERE id = ?1",
+            params![id, agent_id],
         )?;
         Ok(())
     }
@@ -183,6 +215,7 @@ impl Store {
                 title: stored.title,
                 model: stored.model,
                 workspace: stored.workspace,
+                agent_id: String::new(),
             };
             self.insert_session(&session)?;
             let connection = self.lock();
@@ -264,6 +297,7 @@ mod tests {
             title: "Chat".into(),
             model: "m".into(),
             workspace: None,
+            agent_id: String::new(),
         };
         store.insert_session(&session).unwrap();
         store.append_turn("s1", "one", "1").unwrap();

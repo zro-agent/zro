@@ -23,6 +23,7 @@ pub struct ChatRequest {
     pub message: String,
     pub api_key: Option<String>,
     pub model: Option<String>,
+    pub agent_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -226,14 +227,19 @@ pub(super) async fn get_tools(State(state): State<AppState>) -> Json<Vec<ToolSco
     )
 }
 
-/// Configured agents plus the ones a folder under `extensions/` adds. Extension agents
-/// are read-only: saving the list only writes the configured ones back.
-pub(super) async fn get_agents(State(state): State<AppState>) -> Json<Vec<AgentProfile>> {
-    let mut agents = state.config.read().await.agents.clone();
+/// Every agent a chat may run: the ones configured in the app, plus those a folder
+/// under `extensions/` adds. Extension agents are read-only in the settings UI.
+fn all_agents(config: &AppConfig) -> Vec<AgentProfile> {
+    let mut agents = config.agents.clone();
     agents.extend(crate::backend::extension::load_agents(
         &crate::backend::config::AppConfig::data_dir().join("extensions"),
     ));
-    Json(agents)
+    agents
+}
+
+pub(super) async fn get_agents(State(state): State<AppState>) -> Json<Vec<AgentProfile>> {
+    let config = state.config.read().await;
+    Json(all_agents(&config))
 }
 
 pub(super) async fn update_agents(
@@ -358,7 +364,7 @@ pub(super) async fn create_session(
     State(state): State<AppState>,
     Json(req): Json<CreateSessionRequest>,
 ) -> Result<Json<CreateSessionResponse>, (StatusCode, String)> {
-    let session_id = new_session(&state, req.api_key, req.model).await?;
+    let session_id = new_session(&state, req.api_key, req.model, req.agent_id).await?;
     Ok(Json(CreateSessionResponse { session_id }))
 }
 
@@ -366,6 +372,7 @@ async fn new_session(
     state: &AppState,
     requested_key: Option<String>,
     requested_model: Option<String>,
+    requested_agent: Option<String>,
 ) -> Result<String, (StatusCode, String)> {
     let saved = state.config.read().await.clone();
     let mut provider = saved.provider().cloned().unwrap_or_default();
@@ -382,6 +389,14 @@ async fn new_session(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
+    if let Some(agent_id) = requested_agent.filter(|id| !id.is_empty()) {
+        state
+            .chat_manager
+            .set_agent(&session_id, &agent_id)
+            .await
+            .map_err(bad_request)?;
+    }
+
     Ok(session_id)
 }
 
@@ -389,6 +404,8 @@ async fn new_session(
 pub(super) struct CreateSessionRequest {
     api_key: Option<String>,
     model: Option<String>,
+    /// Which agent answers in the new chat; empty means the main agent.
+    agent_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -410,6 +427,8 @@ pub(super) struct UpdateSessionRequest {
     title: Option<String>,
     // An empty string clears the workspace.
     workspace: Option<String>,
+    // An empty string switches the chat back to the main agent.
+    agent_id: Option<String>,
 }
 
 pub(super) async fn update_session(
@@ -435,6 +454,14 @@ pub(super) async fn update_session(
             .rename_session(&session_id, title)
             .await
             .map_err(not_found)?;
+    }
+
+    if let Some(agent_id) = &req.agent_id {
+        state
+            .chat_manager
+            .set_agent(&session_id, agent_id)
+            .await
+            .map_err(bad_request)?;
     }
 
     if let Some(workspace) = &req.workspace {
@@ -489,14 +516,23 @@ pub(super) async fn chat_handler(
     let requested_model = req.model.clone();
     let session_id = match req.session_id.filter(|id| !id.is_empty()) {
         Some(id) => id,
-        None => new_session(&state, req.api_key, requested_model.clone()).await?,
+        None => {
+            new_session(
+                &state,
+                req.api_key,
+                requested_model.clone(),
+                req.agent_id.clone(),
+            )
+            .await?
+        }
     };
 
-    let (provider, settings) = {
+    let (provider, settings, profiles) = {
         let config = state.config.read().await;
         (
             config.provider().cloned().unwrap_or_default(),
             config.main_agent.clone(),
+            all_agents(&config),
         )
     };
     let response = state
@@ -507,6 +543,7 @@ pub(super) async fn chat_handler(
             requested_model.as_deref(),
             &provider,
             &settings,
+            &profiles,
         )
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -529,6 +566,7 @@ pub(super) struct ChatStreamQuery {
     session_id: Option<String>,
     message: String,
     model: Option<String>,
+    agent_id: Option<String>,
 }
 
 /// A request that abandons its response as soon as the reply has started.
@@ -558,14 +596,15 @@ pub(super) async fn chat_stream_handler(
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, (StatusCode, String)> {
     let session_id = match query.session_id.filter(|id| !id.is_empty()) {
         Some(id) => id,
-        None => new_session(&state, None, query.model.clone()).await?,
+        None => new_session(&state, None, query.model.clone(), query.agent_id.clone()).await?,
     };
 
-    let (provider, settings) = {
+    let (provider, settings, profiles) = {
         let config = state.config.read().await;
         (
             config.provider().cloned().unwrap_or_default(),
             config.main_agent.clone(),
+            all_agents(&config),
         )
     };
     // Deltas are produced by a task, so the response starts before the model answers.
@@ -574,12 +613,13 @@ pub(super) async fn chat_stream_handler(
     tokio::spawn(async move {
         let result = state
             .chat_manager
-            .send_message_stream(
+            .send_message_stream_for(
                 &task_session_id,
                 &query.message,
                 query.model.as_deref(),
                 &provider,
                 &settings,
+                &profiles,
             )
             .await;
         let mut deltas = match result {

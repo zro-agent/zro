@@ -1,5 +1,5 @@
 use crate::backend::agent::AgentProfile;
-use crate::backend::tools::{cap_head, failed, failure, shell};
+use crate::backend::tools::{cap_head, failure, shell};
 use crate::backend::workspace::Workspace;
 use anyhow::{Context, Result};
 use rig_agent::tool::{DynamicTool, ToolOutput};
