@@ -14,7 +14,8 @@ async function request(url, options = {}) {
 export const api = {
   sessions: () => request("/api/sessions"),
   messages: (id) => request(`/api/messages?session_id=${encodeURIComponent(id)}`),
-  newSession: () => request("/api/session", { method: "POST", body: "{}" }),
+  newSession: (agentId) =>
+    request("/api/session", { method: "POST", body: JSON.stringify({ agent_id: agentId || null }) }),
   rename: (id, title) =>
     request(`/api/sessions/${id}`, { method: "PATCH", body: JSON.stringify({ title }) }),
   remove: (id) => request(`/api/sessions/${id}`, { method: "DELETE" }),
@@ -32,10 +33,11 @@ export const api = {
 };
 
 // Streamed turn: yields {type: "session"|"delta"|"error"} and resolves on "done".
-export async function* streamReply({ sessionId, message, model }) {
+export async function* streamReply({ sessionId, message, model, agentId }) {
   const query = new URLSearchParams({ message });
   if (sessionId) query.set("session_id", sessionId);
   if (model) query.set("model", model);
+  if (agentId) query.set("agent_id", agentId);
 
   const response = await fetch(`/api/chat/stream?${query}`);
   if (!response.ok) throw new Error((await response.text()) || "The reply could not start.");

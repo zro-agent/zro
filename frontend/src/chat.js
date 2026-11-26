@@ -18,6 +18,7 @@ export function mountChat(root) {
   const send = $("send");
   const stop = $("stop-reply");
   const modelSelect = $("model-select");
+  const agentSelect = $("agent-select");
 
   let sessionId = localStorage.getItem(STORAGE_KEY);
   let sessions = [];
@@ -143,7 +144,7 @@ export function mountChat(root) {
   }
 
   async function startEmptySession() {
-    const { session_id: id } = await api.newSession();
+    const { session_id: id } = await api.newSession(agentSelect.value);
     remember(id);
     await loadSessions();
     renderMessages([]);
@@ -199,7 +200,7 @@ export function mountChat(root) {
     setBusy(true);
 
     try {
-      for await (const event of streamReply({ sessionId: target, message: text, model: modelSelect.value })) {
+      for await (const event of streamReply({ sessionId: target, message: text, model: modelSelect.value, agentId: agentSelect.value })) {
         if (event.type === "session" && !target) remember(event.data);
         if (event.type === "error") {
           draft.text = draft.text ? `${draft.text}\n\nError: ${event.data}` : `Error: ${event.data}`;
@@ -249,6 +250,18 @@ export function mountChat(root) {
     }
   }
 
+  // Agents come from the app settings plus extension folders, so the list fills late too.
+  async function loadAgents() {
+    try {
+      const agents = await api.agents();
+      agentSelect.replaceChildren(new Option("main agent", ""));
+      for (const agent of agents) agentSelect.append(new Option(agent.name, agent.id));
+    } catch (error) {
+      agentSelect.replaceChildren(new Option("main agent", ""));
+      console.warn("agent list unavailable", error);
+    }
+  }
+
   // Models come from the configured endpoint, so the select fills late and never blocks first paint.
   async function loadModels() {
     const current = modelSelect.value;
@@ -265,6 +278,7 @@ export function mountChat(root) {
 
   function start() {
     void loadModels();
+    void loadAgents();
 
     chatList.addEventListener("click", async (event) => {
       const button = event.target.closest("button");
