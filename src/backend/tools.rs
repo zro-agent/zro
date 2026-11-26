@@ -1,0 +1,345 @@
+use crate::backend::workspace::Workspace;
+use anyhow::Result;
+use rig_agent::tool::{DynamicTool, ToolErrorKind, ToolExecutionError, ToolOutput};
+use rig_core::completion::message::ToolName;
+use rig_core::wasm_compat::WasmBoxedFuture;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader};
+use std::time::Duration;
+
+/// Same limits pi uses, so a big file or log cannot flood the model.
+const MAX_OUTPUT_BYTES: usize = 50 * 1024;
+const MAX_OUTPUT_LINES: usize = 2_000;
+const DEFAULT_READ_LINES: usize = 2_000;
+/// Longest command run time before it is killed.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The tools the main agent may call, bound to one workspace directory.
+pub fn tools(workspace: &Workspace) -> Vec<DynamicTool> {
+    vec![
+        read(workspace.clone()),
+        bash(workspace.clone()),
+        edit(workspace.clone()),
+        write(workspace.clone()),
+    ]
+}
+
+fn tool(
+    name: &str,
+    description: &str,
+    parameters: Value,
+    handler: impl Fn(Value) -> WasmBoxedFuture<'static, Result<ToolOutput, ToolExecutionError>>
+    + Send
+    + Sync
+    + 'static,
+) -> DynamicTool {
+    DynamicTool::new(
+        ToolName::new(name).expect("tool names are constant"),
+        description,
+        parameters,
+        handler,
+    )
+}
+
+fn failure(message: impl Into<String>) -> ToolExecutionError {
+    ToolExecutionError::new(ToolErrorKind::Other, message)
+}
+
+fn failed(error: impl std::fmt::Display) -> ToolExecutionError {
+    failure(error.to_string())
+}
+
+fn parse_args<T: for<'de> Deserialize<'de>>(args: Value) -> Result<T, ToolExecutionError> {
+    serde_json::from_value(args).map_err(|error| failure(format!("invalid arguments: {error}")))
+}
+
+/// Keeps the head of a listing within pi's byte and line budget.
+fn cap_head(text: &str) -> String {
+    let mut out = String::new();
+    let mut lines = 0;
+    for line in text.lines() {
+        if lines == MAX_OUTPUT_LINES || out.len() + line.len() + 1 > MAX_OUTPUT_BYTES {
+            out.push_str("\n[output truncated; narrow the request to see more]");
+            break;
+        }
+        if lines > 0 {
+            out.push('\n');
+        }
+        out.push_str(line);
+        lines += 1;
+    }
+    out
+}
+
+/// Keeps the tail, where command errors and log endings live.
+fn cap_tail(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(MAX_OUTPUT_LINES);
+    let mut out = String::new();
+    if start > 0 {
+        out.push_str("[earlier lines truncated]\n");
+    }
+    for line in &lines[start..] {
+        out.push_str(line);
+        out.push('\n');
+    }
+    if out.len() > MAX_OUTPUT_BYTES {
+        out = out[out.len() - MAX_OUTPUT_BYTES..].to_string();
+        out.insert_str(0, "[earlier output truncated]\n");
+    }
+    out.trim_end().to_string()
+}
+
+#[derive(Deserialize)]
+struct ReadArgs {
+    path: String,
+    #[serde(default)]
+    offset: Option<usize>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+fn read(workspace: Workspace) -> DynamicTool {
+    tool(
+        "read",
+        "Read a text file from the workspace. Returns numbered lines, at most 2000 by default; use offset (1-based line) and limit for large files.",
+        json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Path relative to the workspace."},
+                "offset": {"type": "integer", "description": "First line to return, 1-based."},
+                "limit": {"type": "integer", "description": "Number of lines to return."}
+            },
+            "required": ["path"]
+        }),
+        move |args| {
+            let workspace = workspace.clone();
+            Box::pin(async move {
+                let args: ReadArgs = parse_args(args)?;
+                let path = workspace.resolve(&args.path).map_err(failed)?;
+                let file = std::fs::File::open(&path)
+                    .map_err(|e| failure(format!("cannot read {}: {e}", args.path)))?;
+                let start = args.offset.unwrap_or(1).max(1) - 1;
+                let limit = args.limit.unwrap_or(DEFAULT_READ_LINES);
+                // Streams the file so only the requested window is held in memory.
+                let mut out = String::new();
+                for (index, line) in BufReader::new(file)
+                    .lines()
+                    .skip(start)
+                    .take(limit)
+                    .enumerate()
+                {
+                    let line =
+                        line.map_err(|e| failure(format!("cannot read {}: {e}", args.path)))?;
+                    out.push_str(&format!("{:>5}\t{}\n", start + index + 1, line));
+                }
+                if out.is_empty() {
+                    return Ok(ToolOutput::text(format!(
+                        "{} has no lines at or after {}",
+                        args.path,
+                        start + 1
+                    )));
+                }
+                Ok(ToolOutput::text(cap_head(&out)))
+            })
+        },
+    )
+}
+
+#[derive(Deserialize)]
+struct BashArgs {
+    command: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    description: Option<String>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+}
+
+fn bash(workspace: Workspace) -> DynamicTool {
+    tool(
+        "bash",
+        "Run a bash command in the workspace and return its output and exit status. Use it to list files, search with rg, build or run tests. Output is truncated to the last 2000 lines.",
+        json!({
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": "The command to run."},
+                "description": {"type": "string", "description": "What the command does, in five words."},
+                "timeout_ms": {"type": "integer", "description": "Timeout in milliseconds; defaults to 120000."}
+            },
+            "required": ["command"]
+        }),
+        move |args| {
+            let workspace = workspace.clone();
+            Box::pin(async move {
+                let args: BashArgs = parse_args(args)?;
+                let timeout = args
+                    .timeout_ms
+                    .map(Duration::from_millis)
+                    .unwrap_or(COMMAND_TIMEOUT);
+                // -c keeps aliases and startup files out, as pi does for its shell tool.
+                let run = tokio::process::Command::new(shell())
+                    .arg("-c")
+                    .arg(&args.command)
+                    .current_dir(workspace.root())
+                    .kill_on_drop(true)
+                    .output();
+                let output = match tokio::time::timeout(timeout, run).await {
+                    Ok(result) => {
+                        result.map_err(|e| failure(format!("cannot run command: {e}")))?
+                    }
+                    Err(_) => {
+                        return Err(failure(format!(
+                            "command timed out after {}s",
+                            timeout.as_secs()
+                        )));
+                    }
+                };
+                let mut text = String::from_utf8_lossy(&output.stdout).to_string();
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                if !stderr.is_empty() {
+                    if !text.is_empty() && !text.ends_with('\n') {
+                        text.push('\n');
+                    }
+                    text.push_str(&stderr);
+                }
+                let status = output.status.code().unwrap_or(-1);
+                if text.trim().is_empty() {
+                    text = "(no output)".to_string();
+                }
+                Ok(ToolOutput::text(format!(
+                    "{}\n[exit status: {status}]",
+                    cap_tail(&text)
+                )))
+            })
+        },
+    )
+}
+
+fn shell() -> &'static str {
+    for candidate in ["/bin/bash", "/usr/bin/bash"] {
+        if std::path::Path::new(candidate).exists() {
+            return candidate;
+        }
+    }
+    "/bin/sh"
+}
+
+#[derive(Deserialize)]
+struct EditArgs {
+    path: String,
+    old_text: String,
+    new_text: String,
+}
+
+fn edit(workspace: Workspace) -> DynamicTool {
+    tool(
+        "edit",
+        "Replace one exact occurrence of old_text with new_text in a workspace file. Fails when old_text is missing or appears more than once, so include enough surrounding text to make it unique.",
+        json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Path relative to the workspace."},
+                "old_text": {"type": "string", "description": "Exact text to replace."},
+                "new_text": {"type": "string", "description": "Replacement text."}
+            },
+            "required": ["path", "old_text", "new_text"]
+        }),
+        move |args| {
+            let workspace = workspace.clone();
+            Box::pin(async move {
+                let args: EditArgs = parse_args(args)?;
+                if args.old_text == args.new_text {
+                    return Ok(ToolOutput::text("No change: old_text equals new_text."));
+                }
+                let path = workspace.resolve(&args.path).map_err(failed)?;
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|e| failure(format!("cannot read {}: {e}", args.path)))?;
+                let count = text.matches(&args.old_text).count();
+                match count {
+                    0 => return Err(failure("old_text was not found in the file")),
+                    1 => {}
+                    count => {
+                        return Err(failure(format!(
+                            "old_text appears {count} times; include more context to make it unique"
+                        )));
+                    }
+                }
+                std::fs::write(&path, text.replacen(&args.old_text, &args.new_text, 1))
+                    .map_err(|e| failure(format!("cannot write {}: {e}", args.path)))?;
+                Ok(ToolOutput::text(format!("Edited {}", args.path)))
+            })
+        },
+    )
+}
+
+#[derive(Deserialize)]
+struct WriteArgs {
+    path: String,
+    content: String,
+}
+
+fn write(workspace: Workspace) -> DynamicTool {
+    tool(
+        "write",
+        "Create or overwrite a file in the workspace. Parent directories are created. Overwrites the whole file, so prefer edit for small changes.",
+        json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Path relative to the workspace."},
+                "content": {"type": "string", "description": "Full file content."}
+            },
+            "required": ["path", "content"]
+        }),
+        move |args| {
+            let workspace = workspace.clone();
+            Box::pin(async move {
+                let args: WriteArgs = parse_args(args)?;
+                let path = workspace.resolve(&args.path).map_err(failed)?;
+                if std::fs::read_to_string(&path).is_ok_and(|current| current == args.content) {
+                    return Ok(ToolOutput::text(format!(
+                        "{} already has that content; nothing written",
+                        args.path
+                    )));
+                }
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| failure(format!("cannot create directory: {e}")))?;
+                }
+                std::fs::write(&path, &args.content)
+                    .map_err(|e| failure(format!("cannot write {}: {e}", args.path)))?;
+                Ok(ToolOutput::text(format!(
+                    "Wrote {} bytes to {}",
+                    args.content.len(),
+                    args.path
+                )))
+            })
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tools;
+    use crate::backend::workspace::Workspace;
+
+    #[test]
+    fn four_tools_with_schemas() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open(dir.path().to_str().unwrap()).unwrap();
+        let definitions: Vec<_> = tools(&workspace)
+            .into_iter()
+            .map(|tool| tool.definition())
+            .collect();
+        let names: Vec<_> = definitions
+            .iter()
+            .map(|definition| definition.name.clone())
+            .collect();
+
+        assert_eq!(names, vec!["read", "bash", "edit", "write"]);
+        for definition in &definitions {
+            assert!(definition.parameters.get("type").is_some());
+        }
+    }
+}

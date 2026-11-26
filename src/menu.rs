@@ -1,12 +1,12 @@
+use anyhow::{Context, Result};
 use crossterm::{
     event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind},
     execute,
-    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+    terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use std::io::{self, IsTerminal, Stdout, Write};
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use anyhow::{Context, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MenuAction {
@@ -19,11 +19,11 @@ pub struct ServerInfo {
     pub url: String,
     pub port: u16,
     pub status: ServerStatus,
+    pub pid: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ServerStatus {
-    Starting,
     Running,
     Stopped,
 }
@@ -31,7 +31,6 @@ pub enum ServerStatus {
 impl ServerStatus {
     fn as_str(&self) -> &str {
         match self {
-            ServerStatus::Starting => "Starting...",
             ServerStatus::Running => "Running",
             ServerStatus::Stopped => "Stopped",
         }
@@ -131,12 +130,17 @@ impl TerminalMenu {
     async fn draw_menu(&mut self) -> Result<()> {
         let info = self.server_info.read().await;
         let status_str = info.status.as_str();
+        let connection = info
+            .pid
+            .map(|pid| format!("Connected to existing daemon (PID {pid})\r\n"))
+            .unwrap_or_default();
 
         let content = format!(
             "\r\nzro\r\n\r\n\
 Web interface: {url}\r\n\
 Port: {port}\r\n\
-Status: {status}\r\n\r\n\
+Status: {status}\r\n\
+{connection}\r\n\
 [H] Hide menu, keep the server running in background\r\n\
 [Q] Quit and stop the server\r\n\r\n",
             url = info.url,
@@ -149,7 +153,8 @@ Status: {status}\r\n\r\n\
             crossterm::cursor::MoveTo(0, 0),
             crossterm::terminal::Clear(crossterm::terminal::ClearType::All),
             crossterm::style::Print(content)
-        ).context("Failed to draw menu")?;
+        )
+        .context("Failed to draw menu")?;
 
         self.stdout.flush().context("Failed to flush stdout")?;
         Ok(())

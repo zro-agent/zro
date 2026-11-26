@@ -4,11 +4,49 @@ use rig_agent::{Agent as RigAgent, AgentBuilder};
 use rig_core::{DynModel, completion::Message, operation::Completion};
 use serde::{Deserialize, Serialize};
 
+use super::workspace::Workspace;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentMetadata {
     pub id: String,
     pub name: String,
     pub description: String,
+}
+
+const DEFAULT_MAIN_PREAMBLE: &str =
+    "You are the main agent for zro. Help the user with their requests and answer clearly.";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentSettings {
+    pub name: String,
+    pub description: String,
+    pub instructions: String,
+}
+
+impl Default for AgentSettings {
+    fn default() -> Self {
+        Self {
+            name: "Main agent".into(),
+            description: "General-purpose agent for the user's chat.".into(),
+            instructions: DEFAULT_MAIN_PREAMBLE.into(),
+        }
+    }
+}
+
+pub fn validate_agent_settings(settings: &AgentSettings) -> Result<()> {
+    anyhow::ensure!(
+        !settings.name.trim().is_empty() && settings.name.chars().count() <= 80,
+        "agent name is required and must be at most 80 characters"
+    );
+    anyhow::ensure!(
+        !settings.description.trim().is_empty() && settings.description.chars().count() <= 500,
+        "agent description is required and must be at most 500 characters"
+    );
+    anyhow::ensure!(
+        !settings.instructions.trim().is_empty() && settings.instructions.chars().count() <= 20_000,
+        "agent instructions are required and must be at most 20,000 characters"
+    );
+    Ok(())
 }
 
 // shortcut: profiles are stored only, connect them to the main agent when delegation is implemented.
@@ -30,7 +68,10 @@ pub fn validate_agent_profiles(profiles: &[AgentProfile]) -> Result<()> {
         anyhow::ensure!(
             !profile.id.is_empty()
                 && profile.id.len() <= 64
-                && profile.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                && profile
+                    .id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-')
                 && profile.id != "main-agent",
             "agent id is invalid or reserved"
         );
@@ -48,7 +89,8 @@ pub fn validate_agent_profiles(profiles: &[AgentProfile]) -> Result<()> {
             "agent model is required and must be at most 200 characters"
         );
         anyhow::ensure!(
-            !profile.instructions.trim().is_empty() && profile.instructions.chars().count() <= 20_000,
+            !profile.instructions.trim().is_empty()
+                && profile.instructions.chars().count() <= 20_000,
             "agent instructions are required and must be at most 20,000 characters"
         );
     }
@@ -66,19 +108,30 @@ pub struct MainAgent {
 }
 
 impl MainAgent {
-    pub fn new(model: impl Into<DynModel<Completion>>) -> Self {
+    pub fn new(
+        model: impl Into<DynModel<Completion>>,
+        settings: &AgentSettings,
+        workspace: Option<&Workspace>,
+    ) -> Self {
         let metadata = AgentMetadata {
             id: "main-agent".into(),
-            name: "Main agent".into(),
-            description: "General-purpose agent for the user's chat.".into(),
+            name: settings.name.clone(),
+            description: settings.description.clone(),
         };
-        let runtime = AgentBuilder::new(model)
+        let mut builder =
+            AgentBuilder::new(model).additional_params(serde_json::json!({"stream": false}));
+        if let Some(workspace) = workspace {
+            for tool in crate::backend::tools::tools(workspace) {
+                builder = builder.dynamic_tool(tool);
+            }
+        }
+        let runtime = builder
             .name(metadata.name.clone())
             .description(metadata.description.clone())
-            .preamble(
-                "You are the main agent for zro. Help the user with their requests and answer clearly.",
-            )
-            .additional_params(serde_json::json!({"stream": false}))
+            .preamble(match workspace {
+                Some(workspace) => format!("{}\n\n{}", settings.instructions, workspace.context()),
+                None => settings.instructions.clone(),
+            })
             .build();
 
         Self { metadata, runtime }
@@ -98,6 +151,8 @@ impl Agent for MainAgent {
             let response = self
                 .runtime
                 .prompt(prompt.clone())
+                // One turn is the model reply; more are needed when it calls tools.
+                .max_turns(16)
                 .history(history.iter().cloned())
                 .await?;
             Ok(response.output())
@@ -107,7 +162,10 @@ impl Agent for MainAgent {
 
 #[cfg(test)]
 mod tests {
-    use super::{Agent, AgentProfile, MainAgent, validate_agent_profiles};
+    use super::{
+        Agent, AgentProfile, AgentSettings, MainAgent, validate_agent_profiles,
+        validate_agent_settings,
+    };
     use rig_agent::test_utils::MockCompletionModel;
     use rig_core::completion::Message;
 
@@ -124,10 +182,23 @@ mod tests {
         assert!(validate_agent_profiles(&[profile.clone(), profile]).is_err());
     }
 
+    #[test]
+    fn agent_settings_require_each_field() {
+        let settings = AgentSettings::default();
+        assert!(validate_agent_settings(&settings).is_ok());
+        assert!(
+            validate_agent_settings(&AgentSettings {
+                instructions: "   ".into(),
+                ..settings
+            })
+            .is_err()
+        );
+    }
+
     #[tokio::test]
     async fn main_agent_uses_rig_runtime_and_preserves_history() {
         let model = MockCompletionModel::text("answer");
-        let agent = MainAgent::new(model.clone());
+        let agent = MainAgent::new(model.clone(), &AgentSettings::default(), None);
         let messages = [
             Message::user("old question"),
             Message::assistant("old answer"),
@@ -142,17 +213,23 @@ mod tests {
             request.additional_params,
             Some(serde_json::json!({"stream": false}))
         );
-        assert!(request
-            .chat_history
-            .iter()
-            .any(|message| **message == Message::user("old question")));
-        assert!(request
-            .chat_history
-            .iter()
-            .any(|message| **message == Message::assistant("old answer")));
-        assert!(request
-            .chat_history
-            .iter()
-            .any(|message| **message == Message::user("current question")));
+        assert!(
+            request
+                .chat_history
+                .iter()
+                .any(|message| **message == Message::user("old question"))
+        );
+        assert!(
+            request
+                .chat_history
+                .iter()
+                .any(|message| **message == Message::assistant("old answer"))
+        );
+        assert!(
+            request
+                .chat_history
+                .iter()
+                .any(|message| **message == Message::user("current question"))
+        );
     }
 }

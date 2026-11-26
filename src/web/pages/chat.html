@@ -16,6 +16,18 @@
         .status-dot.disconnected { background: #ef4444; }
         .nav-button { background: none; border: 1px solid var(--line); color: var(--text); padding: 0.4rem 0.75rem; border-radius: 0.4rem; cursor: pointer; }
         .nav-button.active { border-color: var(--accent); color: var(--accent); }
+        .layout { flex: 1; display: flex; min-height: 0; }
+        #sessions-view { width: 16rem; flex-shrink: 0; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 0.5rem; padding: 1rem 0.75rem; overflow-y: auto; }
+        .session-list { display: flex; flex-direction: column; gap: 0.25rem; }
+        .session-item { display: flex; align-items: center; gap: 0.25rem; border-radius: 0.4rem; }
+        .session-item.active { background: var(--line); }
+        .session-open { flex: 1; min-width: 0; text-align: left; background: none; border: none; color: var(--text); padding: 0.5rem 0.6rem; border-radius: 0.4rem; cursor: pointer; font: inherit; font-size: 0.875rem; }
+        .session-open:hover { background: var(--line); }
+        .session-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .session-meta { display: block; font-size: 0.7rem; color: var(--muted); }
+        .session-action { background: none; border: none; color: var(--muted); cursor: pointer; padding: 0.25rem; font-size: 0.75rem; }
+        .session-action:hover { color: var(--accent); }
+        .session-empty { color: var(--muted); font-size: 0.875rem; padding: 0.5rem 0.6rem; }
         main { flex: 1; display: flex; flex-direction: column; max-width: 800px; width: 100%; margin: 0 auto; padding: 1rem; min-height: 0; }
         .hidden { display: none !important; }
         #settings-view { overflow-y: auto; display: block; }
@@ -32,6 +44,9 @@
         .message.assistant .bubble { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-bottom-left-radius: 0.25rem; }
         .input-area { padding: 1rem 0 0; border-top: 1px solid var(--line); }
         .input-wrapper { display: flex; gap: 0.5rem; max-width: 800px; margin: 0 auto; }
+        .composer { display: flex; flex-direction: column; gap: 0.5rem; }
+        .workspace-bar { display: flex; gap: 0.5rem; align-items: center; font-size: 0.8rem; color: var(--muted); }
+        .workspace-bar input { flex: 1; padding: 0.4rem 0.5rem; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 0.4rem; font-size: 0.8rem; }
         #chat-model { padding: 0.75rem 0.5rem; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 0.5rem; font-size: 0.875rem; max-width: 12rem; }
         #message-input { flex: 1; padding: 0.75rem 1rem; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 0.5rem; font-size: 1rem; outline: none; transition: border-color 0.2s; }
         #message-input:focus { border-color: var(--accent); }
@@ -66,7 +81,7 @@
         .toast.show { transform: translateY(0); opacity: 1; }
         .toast.success { background: var(--accent); }
         .toast.error { background: #ef4444; }
-        @media (max-width: 640px) { header { padding: 0.75rem 1rem; } .status { display: none; } .input-wrapper { flex-wrap: wrap; } #chat-model { max-width: 100%; } }
+        @media (max-width: 640px) { header { padding: 0.75rem 1rem; } .status { display: none; } .input-wrapper { flex-wrap: wrap; } #chat-model { max-width: 100%; } .layout { flex-direction: column; } #sessions-view { width: auto; max-height: 30vh; border-right: none; border-bottom: 1px solid var(--line); } }
     </style>
 </head>
 <body>
@@ -84,6 +99,12 @@
         </div>
     </header>
 
+    <div class="layout" id="layout">
+    <aside id="sessions-view">
+        <button type="button" class="btn btn-primary" id="new-session">New chat</button>
+        <div class="session-list" id="session-list"></div>
+    </aside>
+
     <main id="chat-view" class="view">
         <div id="messages">
             <div class="empty-state" id="empty-state">
@@ -94,13 +115,22 @@
             </div>
         </div>
         <div class="input-area">
-            <div class="input-wrapper">
-                <select id="chat-model" title="Model"><option value="">Loading models...</option></select>
-                <input type="text" id="message-input" placeholder="Type a message..." autocomplete="off">
-                <button id="send-btn">Send</button>
+            <div class="composer">
+                <div class="workspace-bar">
+                    <span>Workspace:</span>
+                    <input type="text" id="workspace-path" placeholder="No workspace picked" autocomplete="off">
+                    <button type="button" class="btn btn-secondary" id="workspace-save" title="Use this folder for this chat">Use folder</button>
+                </div>
+                <div class="input-wrapper">
+                    <select id="chat-model" title="Model"><option value="">Loading models...</option></select>
+                    <input type="text" id="message-input" placeholder="Type a message..." autocomplete="off">
+                    <button id="send-btn">Send</button>
+                    <button type="button" class="btn btn-secondary" id="rename-session" title="Rename this chat">Rename</button>
+                </div>
             </div>
         </div>
     </main>
+    </div>
 
     <main id="settings-view" class="view hidden">
         <div class="settings-card">
@@ -123,6 +153,25 @@
                 </div>
             </section>
             <section class="section">
+                <h2>Main agent</h2>
+                <p class="help-text">The agent that answers your chats. Changes apply from the next message.</p>
+                <div class="form-group">
+                    <label for="main-agent-name">Name</label>
+                    <input type="text" id="main-agent-name" maxlength="80" autocomplete="off">
+                </div>
+                <div class="form-group">
+                    <label for="main-agent-description">Description</label>
+                    <input type="text" id="main-agent-description" maxlength="500" autocomplete="off">
+                </div>
+                <div class="form-group">
+                    <label for="main-agent-instructions">Instructions</label>
+                    <textarea id="main-agent-instructions" rows="5"></textarea>
+                </div>
+                <div class="btn-group">
+                    <button type="button" class="btn btn-primary" onclick="saveMainAgent()">Save main agent</button>
+                </div>
+            </section>
+            <section class="section">
                 <h2>Additional agents</h2>
                 <p class="help-text">Profiles are saved locally. Main-agent delegation is not enabled yet.</p>
                 <div id="agents-list"></div>
@@ -141,6 +190,7 @@
     <div class="toast" id="toast"></div>
     <script>
         let sessionId = null;
+        let sessionTitle = '';
         let isLoading = false;
         let settingsLoaded = false;
         let agentProfiles = [];
@@ -166,6 +216,7 @@
             const isSettings = view === 'settings';
             chatView.classList.toggle('hidden', isSettings);
             settingsView.classList.toggle('hidden', !isSettings);
+            document.getElementById('layout').classList.toggle('hidden', isSettings);
             document.getElementById('chat-tab').classList.toggle('active', !isSettings);
             document.getElementById('settings-tab').classList.toggle('active', isSettings);
             if (updateHash) {
@@ -180,7 +231,7 @@
         document.getElementById('settings-tab').addEventListener('click', () => showView('settings'));
         window.addEventListener('hashchange', () => showView(location.hash === '#settings' ? 'settings' : 'chat', false));
 
-        async function initSession() {
+        async function createSession() {
             try {
                 const res = await fetch('/api/session', {
                     method: 'POST',
@@ -189,8 +240,9 @@
                 });
                 if (!res.ok) throw new Error(await res.text());
                 const data = await res.json();
-                sessionId = data.session_id;
                 updateStatus(true);
+                document.getElementById('workspace-path').value = '';
+                await openSession(data.session_id);
                 return true;
             } catch (e) {
                 updateStatus(false);
@@ -199,10 +251,151 @@
             }
         }
 
+        // A reload keeps the chat you were on; only "New chat" makes another one.
+        async function startSession() {
+            sessionId = localStorage.getItem('zroSession');
+            try {
+                const res = await fetch('/api/sessions');
+                if (!res.ok) throw new Error(await res.text());
+                const sessions = await res.json();
+                const existing = sessions.find(session => session.id === sessionId) || sessions[0];
+                if (existing) {
+                    await openSession(existing.id);
+                    return true;
+                }
+                return await createSession();
+            } catch (e) {
+                updateStatus(false);
+                console.error('Failed to load chats:', e);
+                return false;
+            }
+        }
+
+        async function loadSessions() {
+            const list = document.getElementById('session-list');
+            try {
+                const res = await fetch('/api/sessions');
+                if (!res.ok) throw new Error(await res.text());
+                const sessions = await res.json();
+                list.replaceChildren();
+                if (!sessions.length) {
+                    const empty = document.createElement('p');
+                    empty.className = 'session-empty';
+                    empty.textContent = 'No saved chats yet.';
+                    list.append(empty);
+                    return;
+                }
+                sessions.forEach(session => {
+                    const item = document.createElement('div');
+                    item.className = 'session-item' + (session.id === sessionId ? ' active' : '');
+
+                    const open = document.createElement('button');
+                    open.type = 'button';
+                    open.className = 'session-open';
+                    open.title = session.title;
+                    const title = document.createElement('span');
+                    title.className = 'session-title';
+                    title.textContent = session.title;
+                    if (session.id === sessionId) {
+                        sessionTitle = session.title;
+                        document.getElementById('workspace-path').value = session.workspace || '';
+                    }
+                    const meta = document.createElement('span');
+                    meta.className = 'session-meta';
+                    meta.textContent = session.message_count === 1 ? '1 message' : `${session.message_count} messages`;
+                    open.append(title, meta);
+                    open.addEventListener('click', () => openSession(session.id));
+
+                    const rename = document.createElement('button');
+                    rename.type = 'button';
+                    rename.className = 'session-action';
+                    rename.textContent = 'Rename';
+                    rename.addEventListener('click', () => renameSession(session.id, session.title));
+
+                    const remove = document.createElement('button');
+                    remove.type = 'button';
+                    remove.className = 'session-action';
+                    remove.textContent = 'Delete';
+                    remove.addEventListener('click', () => deleteSession(session.id, session.title));
+
+                    item.append(open, rename, remove);
+                    list.append(item);
+                });
+            } catch (e) {
+                console.error('Failed to load sessions:', e);
+            }
+        }
+
+        async function openSession(id) {
+            if (isLoading) {
+                showToast('Wait for the current response to finish.', 'error');
+                return;
+            }
+            try {
+                const res = await fetch(`/api/messages?session_id=${encodeURIComponent(id)}`);
+                if (!res.ok) throw new Error(await res.text());
+                const messages = await res.json();
+                sessionId = id;
+                localStorage.setItem('zroSession', id);
+                clearConversation();
+                messages.forEach(message => addMessage(message.role, message.content));
+                updateStatus(true);
+                inputEl.focus();
+                await loadSessions();
+            } catch (e) {
+                showToast('Could not open chat: ' + e.message, 'error');
+                console.error(e);
+            }
+        }
+
+        async function renameSession(id, currentTitle) {
+            const title = window.prompt('Chat name', currentTitle);
+            if (title === null) return;
+            try {
+                const res = await fetch(`/api/sessions/${encodeURIComponent(id)}`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ title })
+                });
+                if (!res.ok) throw new Error(await res.text());
+                if (id === sessionId) sessionTitle = title.trim();
+                await loadSessions();
+                renderTitle();
+                showToast('Chat renamed.');
+            } catch (e) {
+                showToast('Rename failed: ' + e.message, 'error');
+            }
+        }
+
+        async function deleteSession(id, title) {
+            if (!window.confirm(`Delete "${title}"? This cannot be undone.`)) return;
+            try {
+                const res = await fetch(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+                if (!res.ok) throw new Error(await res.text());
+                if (id === sessionId) {
+                    sessionId = null;
+                    localStorage.removeItem('zroSession');
+                    clearConversation();
+                    emptyState.style.display = '';
+                    await createSession();
+                }
+                await loadSessions();
+                showToast('Chat deleted.');
+            } catch (e) {
+                showToast('Delete failed: ' + e.message, 'error');
+            }
+        }
+
+        function renderTitle() {
+            const firstUser = messagesEl.querySelector('.message.user .bubble');
+            document.title = sessionTitle || firstUser?.textContent.slice(0, 40) || 'zro';
+        }
+
         function updateStatus(connected) {
             statusDot.classList.toggle('disconnected', !connected);
             statusText.textContent = connected ? 'Connected' : 'Disconnected';
             sendBtn.disabled = !connected || isLoading;
+            document.getElementById('rename-session').disabled = !sessionId;
         }
 
         function escapeHtml(text) {
@@ -218,6 +411,7 @@
             msgDiv.innerHTML = `<div class="avatar">${role === 'user' ? 'You' : 'AI'}</div><div class="bubble">${escapeHtml(content)}</div>`;
             messagesEl.appendChild(msgDiv);
             messagesEl.scrollTop = messagesEl.scrollHeight;
+            renderTitle();
         }
 
         function showLoading() {
@@ -248,6 +442,7 @@
                 else {
                     const data = await res.json();
                     addMessage('assistant', data.response || 'Error: empty response');
+                    loadSessions();
                 }
             } catch (e) {
                 loadingDiv.remove();
@@ -387,12 +582,44 @@
             }
         }
 
+        function renderMainAgent(settings) {
+            document.getElementById('main-agent-name').value = settings.name || '';
+            document.getElementById('main-agent-description').value = settings.description || '';
+            document.getElementById('main-agent-instructions').value = settings.instructions || '';
+        }
+
+        async function saveMainAgent() {
+            const settings = {
+                name: document.getElementById('main-agent-name').value.trim(),
+                description: document.getElementById('main-agent-description').value.trim(),
+                instructions: document.getElementById('main-agent-instructions').value.trim()
+            };
+            if (!settings.name || !settings.description || !settings.instructions) {
+                showToast('Name, description, and instructions are all required.', 'error');
+                return;
+            }
+            try {
+                const res = await fetch('/api/agent', {
+                    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(settings)
+                });
+                if (!res.ok) throw new Error(await res.text());
+                renderMainAgent(await res.json());
+                showToast('Main agent saved.');
+            } catch (e) {
+                showToast('Error: ' + e.message, 'error');
+                console.error(e);
+            }
+        }
+
         async function loadSettings() {
             try {
-                const [configRes, agentsRes] = await Promise.all([fetch('/api/config'), fetch('/api/agents')]);
-                if (!configRes.ok || !agentsRes.ok) throw new Error('Request failed');
+                const [configRes, agentsRes, mainRes] = await Promise.all([
+                    fetch('/api/config'), fetch('/api/agents'), fetch('/api/agent')
+                ]);
+                if (!configRes.ok || !agentsRes.ok || !mainRes.ok) throw new Error('Request failed');
                 const config = await configRes.json();
                 agentProfiles = await agentsRes.json();
+                renderMainAgent(await mainRes.json());
                 document.getElementById('api-key').value = config.openai_api_key || '';
                 document.getElementById('default-model').value = config.openai_model || 'gpt-4o-mini';
                 document.getElementById('provider-url').value = config.provider_url || 'https://api.openai.com/v1';
@@ -426,7 +653,8 @@
                 if (!res.ok) throw new Error(await res.text());
                 clearConversation();
                 sessionId = null;
-                const sessionReady = await initSession();
+                localStorage.removeItem('zroSession');
+                const sessionReady = await createSession();
                 loadModels();
                 showToast(sessionReady ? 'Settings saved; started a new chat.' : 'Settings saved, but chat could not reconnect.', sessionReady ? 'success' : 'error');
             } catch (e) {
@@ -435,8 +663,39 @@
             }
         }
 
+        async function saveWorkspace() {
+            if (!sessionId) {
+                showToast('Start a chat first.', 'error');
+                return;
+            }
+            const workspace = document.getElementById('workspace-path').value.trim();
+            try {
+                const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ workspace })
+                });
+                if (!res.ok) {
+                    const body = await res.text();
+                    let message = body || 'Could not set the workspace';
+                    try { message = JSON.parse(body).error || message; } catch (_) {}
+                    throw new Error(message);
+                }
+                showToast(workspace ? 'Workspace set.' : 'Workspace cleared.');
+                await loadSessions();
+            } catch (e) {
+                showToast('Workspace: ' + e.message, 'error');
+            }
+        }
+
+        document.getElementById('workspace-save').addEventListener('click', saveWorkspace);
+        document.getElementById('new-session').addEventListener('click', createSession);
+        document.getElementById('rename-session').addEventListener('click', () => {
+            if (sessionId) renameSession(sessionId, sessionTitle);
+        });
+
         showView(location.hash === '#settings' ? 'settings' : 'chat', false);
-        initSession();
+        startSession().then(loadSessions);
         loadModels();
         inputEl.focus();
     </script>
