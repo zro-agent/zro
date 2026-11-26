@@ -373,11 +373,14 @@
                 const res = await fetch(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
                 if (!res.ok) throw new Error(await res.text());
                 if (id === sessionId) {
+                    // Deleting the open chat leaves an empty view; the next message creates a chat.
                     sessionId = null;
+                    sessionTitle = '';
                     localStorage.removeItem('zroSession');
                     clearConversation();
-                    emptyState.style.display = '';
-                    await createSession();
+                    document.getElementById('workspace-path').value = '';
+                    updateStatus(true);
+                    renderTitle();
                 }
                 await loadSessions();
                 showToast('Chat deleted.');
