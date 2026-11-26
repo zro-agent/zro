@@ -1,5 +1,4 @@
-mod chat;
-mod config;
+mod backend;
 mod menu;
 mod web;
 
@@ -11,8 +10,8 @@ use tokio::sync::{mpsc, RwLock};
 use tokio::task::JoinHandle;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use web::{create_router, AppState};
-use crate::chat::ChatManager;
-use crate::config::{AppConfig, DEFAULT_HOST, DEFAULT_PORT};
+use crate::backend::chat::ChatManager;
+use crate::backend::config::{AppConfig, DEFAULT_HOST, DEFAULT_PORT};
 use anyhow::Result;
 
 #[tokio::main]
@@ -27,15 +26,36 @@ async fn main() -> Result<()> {
     }
 }
 
-async fn run_interactive() -> Result<()> {
-    tracing_subscriber::registry()
-        .with(tracing_subscriber::EnvFilter::new(
-            std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into()),
-        ))
-        .with(tracing_subscriber::fmt::layer())
-        .init();
-
+fn build_app() -> axum::Router {
     let config = AppConfig::load().unwrap_or_default();
+    let chat_manager = Arc::new(ChatManager::new());
+
+    create_router(AppState {
+        chat_manager,
+        config: Arc::new(RwLock::new(config)),
+    })
+}
+
+fn init_tracing(daemon: bool) {
+    let filter = tracing_subscriber::EnvFilter::new(
+        std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into()),
+    );
+
+    if daemon {
+        tracing_subscriber::registry()
+            .with(filter)
+            .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+            .init();
+    } else {
+        tracing_subscriber::registry()
+            .with(filter)
+            .with(tracing_subscriber::fmt::layer())
+            .init();
+    }
+}
+
+async fn run_interactive() -> Result<()> {
+    init_tracing(false);
 
     let host = DEFAULT_HOST;
     let port = DEFAULT_PORT;
@@ -45,19 +65,13 @@ async fn run_interactive() -> Result<()> {
     let host_for_menu = host.to_string();
     let host_for_server = host.to_string();
 
-    let chat_manager = Arc::new(ChatManager::new());
     let server_info = Arc::new(RwLock::new(ServerInfo {
         url: format!("http://{}:{}", host, port),
         port,
         status: ServerStatus::Starting,
     }));
 
-    let app_state = AppState {
-        chat_manager: chat_manager.clone(),
-        config: Arc::new(RwLock::new(config)),
-    };
-
-    let app = create_router(app_state);
+    let app = build_app();
 
     let (shutdown_tx, shutdown_rx) = mpsc::unbounded_channel::<()>();
     let server_info_clone = server_info.clone();
@@ -141,28 +155,14 @@ async fn detach_server(shutdown_tx: mpsc::UnboundedSender<()>, handle: JoinHandl
 }
 
 async fn run_daemon() -> Result<()> {
-    tracing_subscriber::registry()
-        .with(tracing_subscriber::EnvFilter::new(
-            std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into()),
-        ))
-        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
-        .init();
-
-    let config = AppConfig::load().unwrap_or_default();
+    init_tracing(true);
 
     let host = DEFAULT_HOST;
     let port = DEFAULT_PORT;
 
     let addr: SocketAddr = format!("{}:{}", host, port).parse()?;
 
-    let chat_manager = Arc::new(ChatManager::new());
-
-    let app_state = AppState {
-        chat_manager: chat_manager.clone(),
-        config: Arc::new(RwLock::new(config)),
-    };
-
-    let app = create_router(app_state);
+    let app = build_app();
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("Daemon server running on http://{}:{}", host, port);
