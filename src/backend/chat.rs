@@ -1,9 +1,12 @@
 use crate::backend::agent::{Agent, AgentSettings, MainAgent};
 use crate::backend::workspace::Workspace;
 use anyhow::{Result, anyhow, bail};
+use async_stream::stream;
+use futures::StreamExt;
 use rig_core::{
     completion::{Message, message::UserContent},
     providers::openai::OpenAIConfig,
+    wasm_compat::WasmBoxedStream,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -84,6 +87,42 @@ impl ChatSession {
         // A successful turn is persisted; failed turns stay in memory until the next one.
         self.save()?;
         Ok(response)
+    }
+
+    /// Streams the reply. The caller saves the turn with `finish_stream` once it ends.
+    pub async fn send_message_stream(
+        &mut self,
+        content: &str,
+        model_name: Option<&str>,
+    ) -> Result<WasmBoxedStream<'static, Result<String, String>>> {
+        self.select_model(model_name);
+        self.agent.respond_stream(&self.history(content)).await
+    }
+
+    /// Records the user turn and the complete reply, then persists them.
+    pub fn finish_stream(&mut self, content: &str, reply: &str) -> Result<()> {
+        self.messages.push(ChatMessage {
+            id: Uuid::new_v4().to_string(),
+            role: "user".to_string(),
+            content: content.to_string(),
+        });
+        self.messages.push(ChatMessage {
+            id: Uuid::new_v4().to_string(),
+            role: "assistant".to_string(),
+            content: reply.to_string(),
+        });
+        self.save()
+    }
+
+    fn history(&self, content: &str) -> Vec<Message> {
+        self.messages
+            .iter()
+            .map(|m| match m.role.as_str() {
+                "assistant" => Message::assistant(m.content.clone()),
+                _ => Message::from(UserContent::text(m.content.clone())),
+            })
+            .chain(std::iter::once(Message::from(UserContent::text(content))))
+            .collect()
     }
 
     fn select_model(&mut self, model_name: Option<&str>) {
@@ -304,6 +343,46 @@ impl ChatManager {
         // Sessions loaded from disk start with placeholder provider config; refresh it every turn.
         session.apply_settings(config, settings);
         session.send_message(content, model_name).await
+    }
+
+    /// Starts a streamed reply. The returned stream holds the session lock until it
+    /// ends, then records and saves the turn there.
+    pub async fn send_message_stream(
+        &self,
+        session_id: &str,
+        content: &str,
+        model_name: Option<&str>,
+        config: &OpenAIConfig,
+        settings: &AgentSettings,
+    ) -> Result<WasmBoxedStream<'static, Result<String, String>>> {
+        let session = self.session(session_id).await?;
+        let deltas = {
+            let mut session = session.lock().await;
+            session.apply_settings(config, settings);
+            session.send_message_stream(content, model_name).await?
+        };
+        let content = content.to_string();
+        let mut reply = String::new();
+        let items = stream! {
+            let mut deltas = deltas;
+            while let Some(delta) = deltas.next().await {
+                match delta {
+                    Ok(fragment) => {
+                        reply.push_str(&fragment);
+                        yield Ok(fragment);
+                    }
+                    Err(error) => {
+                        yield Err(error);
+                        return;
+                    }
+                }
+            }
+            let saved = session.lock().await.finish_stream(&content, &reply);
+            if let Err(error) = saved {
+                yield Err(error.to_string());
+            }
+        };
+        Ok(Box::pin(items))
     }
 
     pub async fn get_messages(&self, session_id: &str) -> Result<Vec<ChatMessage>> {

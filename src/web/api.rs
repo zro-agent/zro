@@ -4,13 +4,17 @@ use crate::backend::{
     agent::{AgentProfile, AgentSettings, validate_agent_profiles, validate_agent_settings},
     chat::ChatMessage,
 };
+use async_stream::stream;
 use axum::{
     Json,
     extract::{Path as UrlPath, Query, State},
     http::StatusCode,
+    response::sse::{Event, Sse},
 };
+use futures::{Stream, StreamExt};
 use rig_core::providers::openai::OpenAIConfig;
 use serde::{Deserialize, Serialize};
+use std::convert::Infallible;
 
 #[derive(Deserialize)]
 pub struct ChatRequest {
@@ -205,9 +209,18 @@ pub(super) async fn create_session(
     State(state): State<AppState>,
     Json(req): Json<CreateSessionRequest>,
 ) -> Result<Json<CreateSessionResponse>, (StatusCode, String)> {
+    let session_id = new_session(&state, req.api_key, req.model).await?;
+    Ok(Json(CreateSessionResponse { session_id }))
+}
+
+async fn new_session(
+    state: &AppState,
+    requested_key: Option<String>,
+    requested_model: Option<String>,
+) -> Result<String, (StatusCode, String)> {
     let saved = state.config.read().await.clone();
-    let api_key = req.api_key.unwrap_or(saved.openai_api_key);
-    let model = req.model.unwrap_or(saved.openai_model);
+    let api_key = requested_key.unwrap_or(saved.openai_api_key);
+    let model = requested_model.unwrap_or(saved.openai_model);
     let provider_url = saved.provider_url;
     let settings = saved.main_agent.clone();
     // An invalid remembered folder starts the chat without a workspace instead of failing creation.
@@ -228,7 +241,7 @@ pub(super) async fn create_session(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    Ok(Json(CreateSessionResponse { session_id }))
+    Ok(session_id)
 }
 
 #[derive(Deserialize)]
@@ -393,4 +406,74 @@ pub(super) async fn chat_handler(
         response,
         messages,
     }))
+}
+
+#[derive(Deserialize)]
+pub(super) struct ChatStreamQuery {
+    session_id: Option<String>,
+    message: String,
+    model: Option<String>,
+}
+
+/// The same turn as `chat_handler`, sent as SSE: `delta` events carry text as it
+/// arrives, then `done` or `error`.
+pub(super) async fn chat_stream_handler(
+    State(state): State<AppState>,
+    Query(query): Query<ChatStreamQuery>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, (StatusCode, String)> {
+    let session_id = match query.session_id.filter(|id| !id.is_empty()) {
+        Some(id) => id,
+        None => new_session(&state, None, query.model.clone()).await?,
+    };
+
+    let (api_key, provider_url, settings) = {
+        let config = state.config.read().await;
+        (
+            config.openai_api_key.clone(),
+            config.provider_url.clone(),
+            config.main_agent.clone(),
+        )
+    };
+    let provider = OpenAIConfig::new(api_key).with_base_url(provider_url);
+    // Deltas are produced by a task, so the response starts before the model answers.
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let task_session_id = session_id.clone();
+    tokio::spawn(async move {
+        let result = state
+            .chat_manager
+            .send_message_stream(
+                &task_session_id,
+                &query.message,
+                query.model.as_deref(),
+                &provider,
+                &settings,
+            )
+            .await;
+        let mut deltas = match result {
+            Ok(deltas) => deltas,
+            Err(error) => {
+                let _ = sender.send(Err(error.to_string()));
+                return;
+            }
+        };
+        while let Some(delta) = deltas.next().await {
+            if sender.send(delta).is_err() {
+                return;
+            }
+        }
+    });
+
+    let events = stream! {
+        yield Ok(Event::default().event("session").data(session_id));
+        let mut receiver = receiver;
+        while let Some(delta) = receiver.recv().await {
+            let event = match delta {
+                Ok(text) => Event::default().event("delta").data(text),
+                Err(error) => Event::default().event("error").data(error),
+            };
+            yield Ok(event);
+        }
+        yield Ok(Event::default().event("done").data(""));
+    };
+    Ok(Sse::new(events))
 }

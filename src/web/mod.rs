@@ -27,6 +27,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/", get(pages::chat_page))
         .route("/settings", get(|| async { Redirect::to("/#settings") }))
         .route("/api/chat", post(api::chat_handler))
+        .route("/api/chat/stream", get(api::chat_stream_handler))
         .route("/api/session", post(api::create_session))
         .route("/api/sessions", get(api::list_sessions))
         .route(

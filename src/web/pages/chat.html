@@ -422,7 +422,39 @@
         }
 
         // Messages/errors are appended only while their own chat is on screen.
-        async function sendMessage() {
+        // Deltas are rendered only while their own chat is on screen.
+        function streamReply(target, content, bubble, onEnd) {
+            const params = new URLSearchParams({ session_id: target, message: content, model: modelEl.value });
+            const source = new EventSource(`/api/chat/stream?${params}`);
+            let text = '';
+            const append = chunk => {
+                text += chunk;
+                if (target === sessionId) {
+                    bubble.textContent = text;
+                    messagesEl.scrollTop = messagesEl.scrollHeight;
+                }
+            };
+            const finish = (message, failure) => {
+                source.close();
+                if (message) {
+                    if (target === sessionId) addMessage('assistant', message);
+                    else showToast('Reply arrived in another chat.', 'error');
+                }
+                onEnd(failure);
+            };
+            source.addEventListener('delta', event => append(event.data));
+            source.addEventListener('error', event => {
+                // The server's "error" event carries data; EventSource's own failure event does not.
+                if (event.data === undefined) {
+                    if (!text) return finish('Error: Failed to get response', true);
+                    return finish('');
+                }
+                finish('Error: ' + event.data, true);
+            });
+            source.addEventListener('done', () => finish(''));
+        }
+
+        function sendMessage() {
             const content = inputEl.value.trim();
             const target = sessionId;
             if (!content || isLoading || !target) return;
@@ -431,32 +463,15 @@
             inputEl.value = '';
             addMessage('user', content);
             const loadingDiv = showLoading();
-            const leave = message => {
-                if (message) {
-                    if (target === sessionId) addMessage('assistant', message);
-                    else showToast('Reply arrived in another chat.', 'error');
-                }
+            const bubble = loadingDiv.querySelector('.bubble');
+            bubble.textContent = '';
+            streamReply(target, content, bubble, failure => {
                 if (target === sessionId) loadingDiv.remove();
                 isLoading = false;
                 updateStatus(true);
                 inputEl.focus();
-            };
-            try {
-                const res = await fetch('/api/chat', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ session_id: target, message: content, model: modelEl.value })
-                });
-                if (!res.ok) leave('Error: ' + await res.text());
-                else {
-                    const data = await res.json();
-                    leave(data.response || 'Error: empty response');
-                    loadSessions();
-                }
-            } catch (e) {
-                leave('Error: Failed to get response');
-                console.error('Chat error:', e);
-            }
+                if (!failure) loadSessions();
+            });
         }
 
         sendBtn.addEventListener('click', sendMessage);

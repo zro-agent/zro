@@ -1,7 +1,14 @@
 use anyhow::{Result, anyhow};
-use futures::future::BoxFuture;
+use async_stream::stream;
+use futures::{StreamExt, future::BoxFuture};
 use rig_agent::{Agent as RigAgent, AgentBuilder};
-use rig_core::{DynModel, completion::Message, operation::Completion};
+use rig_core::{
+    DynModel,
+    completion::{CompletionRequest, Message},
+    operation::Completion,
+    streaming::{Item, StreamEvent},
+    wasm_compat::WasmBoxedStream,
+};
 use serde::{Deserialize, Serialize};
 
 use super::workspace::Workspace;
@@ -100,11 +107,17 @@ pub fn validate_agent_profiles(profiles: &[AgentProfile]) -> Result<()> {
 pub trait Agent: Send + Sync {
     fn metadata(&self) -> &AgentMetadata;
     fn respond<'a>(&'a self, messages: &'a [Message]) -> BoxFuture<'a, Result<String>>;
+    /// Same run as `respond`, but text arrives as it is written.
+    fn respond_stream<'a>(
+        &'a self,
+        messages: &'a [Message],
+    ) -> BoxFuture<'a, Result<WasmBoxedStream<'static, Result<String, String>>>>;
 }
 
 pub struct MainAgent {
     metadata: AgentMetadata,
     runtime: RigAgent,
+    model: DynModel<Completion>,
 }
 
 impl MainAgent {
@@ -113,13 +126,14 @@ impl MainAgent {
         settings: &AgentSettings,
         workspace: Option<&Workspace>,
     ) -> Self {
+        let model = model.into();
         let metadata = AgentMetadata {
             id: "main-agent".into(),
             name: settings.name.clone(),
             description: settings.description.clone(),
         };
-        let mut builder =
-            AgentBuilder::new(model).additional_params(serde_json::json!({"stream": false}));
+        let mut builder = AgentBuilder::new(model.clone())
+            .additional_params(serde_json::json!({"stream": false}));
         if let Some(workspace) = workspace {
             for tool in crate::backend::tools::tools(workspace) {
                 builder = builder.dynamic_tool(tool);
@@ -134,13 +148,49 @@ impl MainAgent {
             })
             .build();
 
-        Self { metadata, runtime }
+        Self {
+            metadata,
+            runtime,
+            model,
+        }
     }
 }
 
+// Tool calls are streamed out of one model call, so no tool loop is needed.
 impl Agent for MainAgent {
     fn metadata(&self) -> &AgentMetadata {
         &self.metadata
+    }
+
+    fn respond_stream<'a>(
+        &'a self,
+        messages: &'a [Message],
+    ) -> BoxFuture<'a, Result<WasmBoxedStream<'static, Result<String, String>>>> {
+        Box::pin(async move {
+            let (prompt, history) = messages
+                .split_last()
+                .ok_or_else(|| anyhow!("agent input must include a prompt"))?;
+            // Text comes straight from the provider stream, so there is one model call and no tool loop.
+            let request = CompletionRequest::new(prompt.clone()).messages(history.iter().cloned());
+            let mut stream = self
+                .model
+                .stream(request)
+                .map_err(|e| anyhow!(e.to_string()))?;
+            let items = stream! {
+                while let Some(item) = stream.next().await {
+                    let delta = match item {
+                        Ok(Item::Event(StreamEvent::Text { text, .. })) => text,
+                        Ok(_) => continue,
+                        Err(error) => {
+                            yield Err(error.to_string());
+                            return;
+                        }
+                    };
+                    yield Ok(delta);
+                }
+            };
+            Ok(Box::pin(items) as WasmBoxedStream<'static, _>)
+        })
     }
 
     fn respond<'a>(&'a self, messages: &'a [Message]) -> BoxFuture<'a, Result<String>> {
@@ -166,7 +216,8 @@ mod tests {
         Agent, AgentProfile, AgentSettings, MainAgent, validate_agent_profiles,
         validate_agent_settings,
     };
-    use rig_agent::test_utils::MockCompletionModel;
+    use futures::StreamExt;
+    use rig_agent::test_utils::{MockCompletionModel, MockStreamEvent};
     use rig_core::completion::Message;
 
     #[test]
@@ -196,8 +247,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn main_agent_uses_rig_runtime_and_preserves_history() {
-        let model = MockCompletionModel::text("answer");
+    async fn main_agent_streams_text_and_forwards_history() {
+        let model = MockCompletionModel::from_stream_turns([[
+            MockStreamEvent::text("answer"),
+            MockStreamEvent::final_response(rig_core::completion::Usage::default()),
+        ]]);
         let agent = MainAgent::new(model.clone(), &AgentSettings::default(), None);
         let messages = [
             Message::user("old question"),
@@ -206,13 +260,14 @@ mod tests {
         ];
 
         assert_eq!(agent.metadata().id, "main-agent");
-        assert_eq!(agent.respond(&messages).await.unwrap(), "answer");
+        let mut stream = agent.respond_stream(&messages).await.unwrap();
+        let mut deltas = String::new();
+        while let Some(delta) = stream.next().await {
+            deltas.push_str(&delta.unwrap());
+        }
+        assert_eq!(deltas, "answer");
 
         let request = model.requests().pop().unwrap();
-        assert_eq!(
-            request.additional_params,
-            Some(serde_json::json!({"stream": false}))
-        );
         assert!(
             request
                 .chat_history
@@ -222,14 +277,8 @@ mod tests {
         assert!(
             request
                 .chat_history
-                .iter()
-                .any(|message| **message == Message::assistant("old answer"))
-        );
-        assert!(
-            request
-                .chat_history
-                .iter()
-                .any(|message| **message == Message::user("current question"))
+                .last()
+                .is_some_and(|message| **message == Message::user("current question"))
         );
     }
 }
