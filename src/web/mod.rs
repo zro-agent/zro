@@ -54,3 +54,46 @@ pub fn create_router(state: AppState) -> Router {
         .layer(cors)
         .with_state(state)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::chat::ChatManager;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn sessions_endpoint_lists_imported_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(
+            sessions.join("a.json"),
+            r#"{"id":"22c3f853-7c0b-4d6e-895b-6dd9a1dee5c5","title":"Old","model":"m",
+                "messages":[{"id":"m1","role":"user","content":"hello"}]}"#,
+        )
+        .unwrap();
+
+        let app = create_router(AppState {
+            chat_manager: std::sync::Arc::new(ChatManager::new(dir.path().to_path_buf()).unwrap()),
+            config: std::sync::Arc::new(tokio::sync::RwLock::new(
+                crate::backend::config::AppConfig::default(),
+            )),
+        });
+        let response = app
+            .oneshot(
+                axum::http::Request::get("/api/sessions")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let bytes = http_body_util::BodyExt::collect(response.into_body())
+            .await
+            .unwrap()
+            .to_bytes();
+        let body = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(body.contains("\"title\":\"Old\""), "{body}");
+        assert!(body.contains("\"message_count\":1"), "{body}");
+    }
+}

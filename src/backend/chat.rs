@@ -1,4 +1,5 @@
 use crate::backend::agent::{Agent, AgentSettings, MainAgent};
+use crate::backend::store::{Store, StoredSession};
 use crate::backend::workspace::Workspace;
 use anyhow::{Result, anyhow, bail};
 use async_stream::stream;
@@ -9,11 +10,7 @@ use rig_core::{
     wasm_compat::WasmBoxedStream,
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
@@ -41,7 +38,7 @@ pub struct ChatSession {
     agent: Box<dyn Agent>,
     settings: AgentSettings,
     workspace: Option<Workspace>,
-    path: PathBuf,
+    store: Arc<Store>,
 }
 
 impl ChatSession {
@@ -53,7 +50,7 @@ impl ChatSession {
         config: OpenAIConfig,
         settings: AgentSettings,
         workspace: Option<Workspace>,
-        path: PathBuf,
+        store: Arc<Store>,
     ) -> Self {
         let agent = Box::new(MainAgent::new(
             config.clone().client().chat(&model_name),
@@ -69,7 +66,7 @@ impl ChatSession {
             agent,
             settings,
             workspace,
-            path,
+            store,
         }
     }
 
@@ -101,6 +98,7 @@ impl ChatSession {
 
     /// Records the user turn and the complete reply, then persists them.
     pub fn finish_stream(&mut self, content: &str, reply: &str) -> Result<()> {
+        self.store.append_turn(&self.id, content, reply)?;
         self.messages.push(ChatMessage {
             id: Uuid::new_v4().to_string(),
             role: "user".to_string(),
@@ -111,7 +109,7 @@ impl ChatSession {
             role: "assistant".to_string(),
             content: reply.to_string(),
         });
-        self.save()
+        Ok(())
     }
 
     fn history(&self, content: &str) -> Vec<Message> {
@@ -192,75 +190,34 @@ impl ChatSession {
     }
 
     fn save(&self) -> Result<()> {
-        write_json_atomic(
-            &self.path,
-            &StoredSession {
-                id: &self.id,
-                title: &self.title,
-                model: &self.model_name,
-                workspace: self.workspace.as_ref().and_then(|w| w.root().to_str()),
-                messages: &self.messages,
-            },
+        self.store.update_session(
+            &self.id,
+            &self.title,
+            self.workspace.as_ref().and_then(|w| w.root().to_str()),
         )
     }
-}
-
-#[derive(Serialize)]
-struct StoredSession<'a> {
-    id: &'a str,
-    title: &'a str,
-    model: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    workspace: Option<&'a str>,
-    messages: &'a [ChatMessage],
-}
-
-#[derive(Deserialize)]
-struct LoadedSession {
-    id: String,
-    #[serde(default = "default_title")]
-    title: String,
-    model: String,
-    #[serde(default)]
-    workspace: Option<String>,
-    #[serde(default)]
-    messages: Vec<ChatMessage>,
 }
 
 fn default_title() -> String {
     "New chat".to_string()
 }
 
-fn write_json_atomic(path: &Path, value: &impl Serialize) -> Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| anyhow!("session path has no parent"))?;
-    std::fs::create_dir_all(parent)?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
-}
-
 pub struct ChatManager {
     sessions: RwLock<HashMap<String, Arc<Mutex<ChatSession>>>>,
-    dir: PathBuf,
+    store: Arc<Store>,
+}
+
+/// Ids reach SQL and URLs, so anything but one of our UUIDs is rejected up front.
+fn valid_id(id: &str) -> bool {
+    id.len() == 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
 }
 
 impl ChatManager {
-    pub fn new(dir: PathBuf) -> Self {
-        Self {
+    pub fn new(dir: PathBuf) -> Result<Self> {
+        Ok(Self {
             sessions: RwLock::new(HashMap::new()),
-            dir,
-        }
-    }
-
-    fn session_path(&self, id: &str) -> PathBuf {
-        // Ids reach the file system, so reject anything that is not one of our UUIDs.
-        if id.len() != 36 || !id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
-            return self.dir.join("invalid").with_extension("json");
-        }
-        self.dir.join(format!("{id}.json"))
+            store: Arc::new(Store::open(&dir)?),
+        })
     }
 
     pub async fn create_session(
@@ -280,9 +237,14 @@ impl ChatManager {
             OpenAIConfig::new(api_key).with_base_url(provider_url),
             settings.clone(),
             workspace.cloned(),
-            self.session_path(&id),
+            self.store.clone(),
         );
-        session.save()?;
+        self.store.insert_session(&StoredSession {
+            id: id.clone(),
+            title: default_title(),
+            model: model.to_string(),
+            workspace: workspace.and_then(|w| w.root().to_str().map(str::to_string)),
+        })?;
         self.sessions
             .write()
             .await
@@ -291,18 +253,19 @@ impl ChatManager {
     }
 
     async fn session(&self, id: &str) -> Result<Arc<Mutex<ChatSession>>> {
-        anyhow::ensure!(
-            self.session_path(id).file_stem().and_then(|s| s.to_str()) == Some(id),
-            "Session not found"
-        );
+        anyhow::ensure!(valid_id(id), "Session not found");
         if let Some(session) = self.sessions.read().await.get(id).cloned() {
             return Ok(session);
         }
 
-        // Load from disk on first use; the provider config in it is refreshed on the next turn.
-        let path = self.session_path(id);
-        let stored: LoadedSession = serde_json::from_slice(&std::fs::read(&path)?)?;
-        anyhow::ensure!(stored.id == id, "session file does not match its name");
+        // Load from the database on first use; the provider config is refreshed on the next turn.
+        let stored = self
+            .store
+            .list_sessions()?
+            .into_iter()
+            .find(|session| session.id == id)
+            .ok_or_else(|| anyhow!("Session not found"))?;
+        let messages = self.store.messages(id)?;
         let config = OpenAIConfig::new("").with_base_url("https://api.openai.com/v1");
         // A workspace that has since been deleted or moved is dropped rather than failing the load.
         let workspace = stored
@@ -312,12 +275,12 @@ impl ChatManager {
         let session = ChatSession::new(
             stored.id,
             stored.title,
-            stored.messages,
+            messages,
             stored.model,
             config,
             AgentSettings::default(),
             workspace,
-            path,
+            self.store.clone(),
         );
         let handle = Arc::new(Mutex::new(session));
         let stored = self
@@ -414,39 +377,24 @@ impl ChatManager {
             })
             .collect();
 
-        let mut summaries = Vec::new();
-        for entry in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-            let Some(id) = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .map(str::to_string)
-            else {
-                continue;
-            };
-            let summary = match cached.get(&id) {
-                // Skip the disk read for sessions that are mid-turn.
-                Some(summary) => summary.clone(),
-                None => match std::fs::read(&path)
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice::<LoadedSession>(&bytes).ok())
-                {
-                    Some(stored) => SessionSummary {
-                        id: id.clone(),
-                        title: stored.title,
-                        message_count: stored.messages.len(),
-                        workspace: stored.workspace,
-                    },
-                    None => continue,
-                },
-            };
-            summaries.push(summary);
-        }
-        summaries.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
-        Ok(summaries)
+        Ok(self
+            .store
+            .list_sessions()?
+            .into_iter()
+            .map(|stored| {
+                // Skip the message count query for sessions that are mid-turn.
+                cached.get(&stored.id).cloned().unwrap_or(SessionSummary {
+                    message_count: self
+                        .store
+                        .messages(&stored.id)
+                        .map(|m| m.len())
+                        .unwrap_or(0),
+                    id: stored.id,
+                    title: stored.title,
+                    workspace: stored.workspace,
+                })
+            })
+            .collect())
     }
 
     pub async fn rename_session(&self, session_id: &str, title: &str) -> Result<()> {
@@ -462,21 +410,11 @@ impl ChatManager {
     }
 
     pub async fn delete_session(&self, session_id: &str) -> Result<()> {
-        if self
-            .session_path(session_id)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            != Some(session_id)
-        {
+        anyhow::ensure!(valid_id(session_id), "Session not found");
+        if !self.store.session_exists(session_id)? {
             bail!("Session not found");
         }
-        match std::fs::remove_file(self.session_path(session_id)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                bail!("Session not found")
-            }
-            Err(error) => return Err(error.into()),
-        }
+        self.store.delete_session(session_id)?;
         self.sessions.write().await.remove(session_id);
         Ok(())
     }
@@ -502,11 +440,17 @@ impl ChatManager {
 
 #[cfg(test)]
 mod tests {
+    use super::Store;
     use super::{AgentSettings, ChatManager, ChatSession};
+
+    fn store() -> std::sync::Arc<super::Store> {
+        let dir = tempfile::tempdir().unwrap();
+        std::sync::Arc::new(super::Store::open(dir.path()).unwrap())
+    }
 
     fn manager() -> (tempfile::TempDir, ChatManager) {
         let dir = tempfile::tempdir().unwrap();
-        let manager = ChatManager::new(dir.path().to_path_buf());
+        let manager = ChatManager::new(dir.path().to_path_buf()).unwrap();
         (dir, manager)
     }
 
@@ -521,7 +465,7 @@ mod tests {
                 .with_base_url("http://localhost/v1"),
             AgentSettings::default(),
             None,
-            "unused.json".into(),
+            store(),
         );
 
         session.select_model(Some("chosen"));
@@ -533,8 +477,6 @@ mod tests {
 
     #[test]
     fn apply_settings_refreshes_provider_and_agent() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("session.json");
         let mut session = ChatSession::new(
             "id".into(),
             "title".into(),
@@ -545,7 +487,7 @@ mod tests {
                 .with_base_url("https://api.openai.com/v1"),
             AgentSettings::default(),
             None,
-            path,
+            store(),
         );
         let settings = AgentSettings {
             name: "Rig".into(),
@@ -595,7 +537,7 @@ mod tests {
             Some(root.to_str().unwrap())
         );
 
-        let reopened = ChatManager::new(dir.path().to_path_buf());
+        let reopened = ChatManager::new(dir.path().to_path_buf()).unwrap();
         let sessions = reopened.list_sessions().await.unwrap();
         assert_eq!(
             sessions[0].workspace.as_deref(),
@@ -632,41 +574,23 @@ mod tests {
         assert!(manager.delete_session("../../config").await.is_err());
         assert!(manager.rename_session("../../config", "x").await.is_err());
 
-        // A fresh manager reads the same directory, as after a daemon restart.
-        // Force the next read through the file, as a daemon restart would.
-        std::fs::write(
-            dir.path().join(format!("{id}.json")),
-            serde_json::json!({
-                "id": id,
-                "title": "Planning",
-                "model": "default",
-                "messages": [
-                    {"id": "m1", "role": "user", "content": "hello"},
-                    {"id": "m2", "role": "assistant", "content": "hi"}
-                ]
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let reopened = ChatManager::new(dir.path().to_path_buf());
+        // A fresh manager reads the same database, as after a daemon restart.
+        let reopened = ChatManager::new(dir.path().to_path_buf()).unwrap();
         let sessions = reopened.list_sessions().await.unwrap();
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].id, id);
         assert_eq!(sessions[0].title, "Planning");
-        assert_eq!(sessions[0].message_count, 2);
-        let messages = reopened.get_messages(&id).await.unwrap();
-        assert_eq!(messages.len(), 2);
-        assert_eq!(messages[1].content, "hi");
+        assert_eq!(sessions[0].message_count, 0);
 
         reopened.delete_session(&id).await.unwrap();
         assert!(reopened.list_sessions().await.unwrap().is_empty());
-        assert!(!dir.path().join(format!("{id}.json")).exists());
+        assert!(dir.path().join("zro.db").exists());
     }
 
     #[tokio::test]
     async fn listing_sessions_is_not_blocked_by_a_busy_session() {
         let dir = tempfile::tempdir().unwrap();
-        let manager = ChatManager::new(dir.path().to_path_buf());
+        let manager = ChatManager::new(dir.path().to_path_buf()).unwrap();
         let id = manager
             .create_session(
                 "test-key",

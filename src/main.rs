@@ -31,14 +31,14 @@ async fn main() -> Result<()> {
     }
 }
 
-fn build_app() -> axum::Router {
+fn build_app() -> Result<axum::Router> {
     let config = AppConfig::load().unwrap_or_default();
-    let chat_manager = Arc::new(ChatManager::new(AppConfig::data_dir().join("sessions")));
+    let chat_manager = Arc::new(ChatManager::new(AppConfig::data_dir())?);
 
-    create_router(AppState {
+    Ok(create_router(AppState {
         chat_manager,
         config: Arc::new(RwLock::new(config)),
-    })
+    }))
 }
 
 fn init_tracing(daemon: bool) {
@@ -198,7 +198,7 @@ async fn run_interactive() -> Result<()> {
     let host_for_menu = host.to_string();
     let host_for_server = host.to_string();
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    let app = build_app();
+    let app = build_app()?;
     let server_info = Arc::new(RwLock::new(ServerInfo {
         url: format!("http://{}:{}", host, port),
         port,
@@ -294,13 +294,11 @@ async fn run_daemon() -> Result<()> {
 
     let addr: SocketAddr = format!("{}:{}", host, port).parse()?;
 
-    let app = build_app();
-
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let _pid_file = DaemonPidFile::create()?;
     tracing::info!("Daemon server running on http://{}:{}", host, port);
 
-    serve(listener, app).await?;
+    serve(listener, build_app()?).await?;
 
     Ok(())
 }

@@ -1,0 +1,262 @@
+use crate::backend::chat::ChatMessage;
+use anyhow::{Context, Result};
+use rusqlite::{Connection, Row, params};
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+
+/// One row of `sessions`.
+pub struct StoredSession {
+    pub id: String,
+    pub title: String,
+    pub model: String,
+    pub workspace: Option<String>,
+}
+
+pub struct Store {
+    connection: Mutex<Connection>,
+}
+
+impl Store {
+    /// Opens (creating on first run) the database and imports any JSON sessions left over.
+    pub fn open(dir: &Path) -> Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        let connection = Connection::open(dir.join("zro.db"))?;
+        connection.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE IF NOT EXISTS sessions (
+                 id TEXT PRIMARY KEY,
+                 title TEXT NOT NULL,
+                 model TEXT NOT NULL,
+                 workspace TEXT,
+                 created_at INTEGER NOT NULL DEFAULT (unixepoch())
+             );
+             CREATE TABLE IF NOT EXISTS messages (
+                 id TEXT PRIMARY KEY,
+                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                 role TEXT NOT NULL,
+                 content TEXT NOT NULL,
+                 created_at INTEGER NOT NULL DEFAULT (unixepoch())
+             );
+             CREATE INDEX IF NOT EXISTS messages_by_session ON messages(session_id, created_at);",
+        )?;
+        let store = Self {
+            connection: Mutex::new(connection),
+        };
+        store.import_legacy_json(&dir.join("sessions"))?;
+        Ok(store)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Connection> {
+        // A panic in another request must not take the database with it.
+        self.connection.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn list_sessions(&self) -> Result<Vec<StoredSession>> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT id, title, model, workspace FROM sessions ORDER BY lower(title), created_at",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(StoredSession {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                model: row.get(2)?,
+                workspace: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn session_exists(&self, id: &str) -> Result<bool> {
+        let connection = self.lock();
+        let count: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM sessions WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    pub fn insert_session(&self, session: &StoredSession) -> Result<()> {
+        self.lock().execute(
+            "INSERT INTO sessions (id, title, model, workspace) VALUES (?1, ?2, ?3, ?4)",
+            params![session.id, session.title, session.model, session.workspace],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_session(&self, id: &str, title: &str, workspace: Option<&str>) -> Result<()> {
+        self.lock().execute(
+            "UPDATE sessions SET title = ?2, workspace = ?3 WHERE id = ?1",
+            params![id, title, workspace],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_session(&self, id: &str) -> Result<()> {
+        let connection = self.lock();
+        connection.execute("DELETE FROM messages WHERE session_id = ?1", params![id])?;
+        connection.execute("DELETE FROM sessions WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// The whole transcript of a session, oldest first.
+    pub fn messages(&self, session_id: &str) -> Result<Vec<ChatMessage>> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT id, role, content FROM messages WHERE session_id = ?1
+             ORDER BY created_at, rowid",
+        )?;
+        let rows = statement.query_map(params![session_id], |row: &Row| {
+            Ok(ChatMessage {
+                id: row.get(0)?,
+                role: row.get(1)?,
+                content: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Appends one turn as a single transaction, so a half-saved turn never appears.
+    pub fn append_turn(&self, session_id: &str, user: &str, reply: &str) -> Result<()> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        for (role, content) in [("user", user), ("assistant", reply)] {
+            transaction.execute(
+                "INSERT INTO messages (id, session_id, role, content) VALUES (?1, ?2, ?3, ?4)",
+                params![uuid::Uuid::new_v4().to_string(), session_id, role, content],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Imports session files from the old JSON layout once, then renames the folder
+    /// so a later start does not import them again.
+    fn import_legacy_json(&self, dir: &Path) -> Result<()> {
+        if !dir.is_dir() {
+            return Ok(());
+        }
+        let mut imported = 0;
+        for entry in std::fs::read_dir(dir)?.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            let Ok(stored) = serde_json::from_slice::<LegacySession>(&bytes) else {
+                continue;
+            };
+            if self.session_exists(&stored.id)? {
+                continue;
+            }
+            let session = StoredSession {
+                id: stored.id.clone(),
+                title: stored.title,
+                model: stored.model,
+                workspace: stored.workspace,
+            };
+            self.insert_session(&session)?;
+            let connection = self.lock();
+            for message in stored.messages {
+                connection
+                    .execute(
+                        "INSERT OR IGNORE INTO messages (id, session_id, role, content)
+                         VALUES (?1, ?2, ?3, ?4)",
+                        params![message.id, stored.id, message.role, message.content],
+                    )
+                    .with_context(|| format!("importing {}", path.display()))?;
+            }
+            imported += 1;
+        }
+        if imported > 0 {
+            let done = dir.with_file_name(format!(
+                "{}.imported",
+                dir.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("sessions")
+            ));
+            std::fs::rename(dir, &done)?;
+            tracing::info!(count = imported, "imported sessions into sqlite");
+        }
+        Ok(())
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct LegacySession {
+    id: String,
+    title: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    workspace: Option<String>,
+    #[serde(default)]
+    messages: Vec<ChatMessage>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Store;
+
+    #[test]
+    fn json_sessions_are_imported_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(
+            sessions.join("a.json"),
+            r#"{"id":"a","title":"Old","model":"m","workspace":"/tmp",
+                "messages":[{"id":"m1","role":"user","content":"hello"},
+                            {"id":"m2","role":"assistant","content":"hi"}]}"#,
+        )
+        .unwrap();
+
+        let store = Store::open(dir.path()).unwrap();
+        let listed = store.list_sessions().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].title, "Old");
+        assert_eq!(listed[0].workspace.as_deref(), Some("/tmp"));
+        assert_eq!(store.messages("a").unwrap().len(), 2);
+        assert!(!sessions.exists());
+        assert!(dir.path().join("sessions.imported/a.json").exists());
+
+        // Reopening finds nothing left to import and keeps the data.
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.list_sessions().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn turns_are_appended_in_order_and_deleted_with_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let session = super::StoredSession {
+            id: "s1".into(),
+            title: "Chat".into(),
+            model: "m".into(),
+            workspace: None,
+        };
+        store.insert_session(&session).unwrap();
+        store.append_turn("s1", "one", "1").unwrap();
+        store.append_turn("s1", "two", "2").unwrap();
+
+        let messages = store.messages("s1").unwrap();
+        assert_eq!(
+            messages
+                .iter()
+                .map(|m| m.content.as_str())
+                .collect::<Vec<_>>(),
+            ["one", "1", "two", "2"]
+        );
+
+        store.update_session("s1", "Renamed", None).unwrap();
+        assert_eq!(store.list_sessions().unwrap()[0].title, "Renamed");
+
+        store.delete_session("s1").unwrap();
+        assert!(store.list_sessions().unwrap().is_empty());
+        assert!(store.messages("s1").unwrap().is_empty());
+    }
+}
