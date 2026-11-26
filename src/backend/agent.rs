@@ -1,10 +1,11 @@
 use anyhow::{Result, anyhow};
 use async_stream::stream;
 use futures::{StreamExt, future::BoxFuture};
+use rig_agent::agent::{MultiTurnStreamItem, StreamingResult};
 use rig_agent::{Agent as RigAgent, AgentBuilder};
 use rig_core::{
     DynModel,
-    completion::{CompletionRequest, Message},
+    completion::Message,
     operation::Completion,
     streaming::{Item, StreamEvent},
     wasm_compat::WasmBoxedStream,
@@ -117,7 +118,6 @@ pub trait Agent: Send + Sync {
 pub struct MainAgent {
     metadata: AgentMetadata,
     runtime: RigAgent,
-    model: DynModel<Completion>,
 }
 
 impl MainAgent {
@@ -148,15 +148,10 @@ impl MainAgent {
             })
             .build();
 
-        Self {
-            metadata,
-            runtime,
-            model,
-        }
+        Self { metadata, runtime }
     }
 }
 
-// Tool calls are streamed out of one model call, so no tool loop is needed.
 impl Agent for MainAgent {
     fn metadata(&self) -> &AgentMetadata {
         &self.metadata
@@ -170,23 +165,25 @@ impl Agent for MainAgent {
             let (prompt, history) = messages
                 .split_last()
                 .ok_or_else(|| anyhow!("agent input must include a prompt"))?;
-            // Text comes straight from the provider stream, so there is one model call and no tool loop.
-            let request = CompletionRequest::new(prompt.clone()).messages(history.iter().cloned());
-            let mut stream = self
-                .model
-                .stream(request)
-                .map_err(|e| anyhow!(e.to_string()))?;
+            // The runtime streams too, so tool calls still run between model turns.
+            let mut stream: StreamingResult = self
+                .runtime
+                .prompt(prompt.clone())
+                .max_turns(16)
+                .history(history.iter().cloned())
+                .stream();
             let items = stream! {
                 while let Some(item) = stream.next().await {
-                    let delta = match item {
-                        Ok(Item::Event(StreamEvent::Text { text, .. })) => text,
+                    match item {
+                        Ok(MultiTurnStreamItem::StreamAssistantItem(
+                            Item::Event(StreamEvent::Text { text, .. }),
+                        )) => yield Ok(text),
                         Ok(_) => continue,
                         Err(error) => {
                             yield Err(error.to_string());
                             return;
                         }
-                    };
-                    yield Ok(delta);
+                    }
                 }
             };
             Ok(Box::pin(items) as WasmBoxedStream<'static, _>)
