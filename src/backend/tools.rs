@@ -63,12 +63,24 @@ impl ToolSet {
         ]
     }
 
+    /// Built-in tools plus every extension the user installed. Extension tools get no
+    /// schema, so they take free-form arguments the command substitutes.
     pub fn tools(&self) -> Vec<DynamicTool> {
-        self.specs()
+        let mut tools: Vec<DynamicTool> = self
+            .specs()
             .into_iter()
             .map(|spec| (spec.build)(self.workspace.clone()))
-            .collect()
+            .collect();
+        for extension in crate::backend::extension::load_all(&extensions_dir()) {
+            tools.push(extension.build(&self.workspace, Value::Null));
+        }
+        tools
     }
+}
+
+/// Where extensions live; empty string means "none installed".
+fn extensions_dir() -> std::path::PathBuf {
+    crate::backend::config::AppConfig::data_dir().join("extensions")
 }
 
 fn tool(
@@ -88,11 +100,11 @@ fn tool(
     )
 }
 
-fn failure(message: impl Into<String>) -> ToolExecutionError {
+pub(crate) fn failure(message: impl Into<String>) -> ToolExecutionError {
     ToolExecutionError::new(ToolErrorKind::Other, message)
 }
 
-fn failed(error: impl std::fmt::Display) -> ToolExecutionError {
+pub(crate) fn failed(error: impl std::fmt::Display) -> ToolExecutionError {
     failure(error.to_string())
 }
 
@@ -101,7 +113,7 @@ fn parse_args<T: for<'de> Deserialize<'de>>(args: Value) -> Result<T, ToolExecut
 }
 
 /// Keeps the head of a listing within pi's byte and line budget.
-fn cap_head(text: &str) -> String {
+pub(crate) fn cap_head(text: &str) -> String {
     let mut out = String::new();
     let mut lines = 0;
     for line in text.lines() {
@@ -119,7 +131,7 @@ fn cap_head(text: &str) -> String {
 }
 
 /// Keeps the tail, where command errors and log endings live.
-fn cap_tail(text: &str) -> String {
+pub(crate) fn cap_tail(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let start = lines.len().saturating_sub(MAX_OUTPUT_LINES);
     let mut out = String::new();
@@ -263,7 +275,7 @@ fn bash(workspace: Workspace) -> DynamicTool {
     )
 }
 
-fn shell() -> &'static str {
+pub(crate) fn shell() -> &'static str {
     for candidate in ["/bin/bash", "/usr/bin/bash"] {
         if std::path::Path::new(candidate).exists() {
             return candidate;

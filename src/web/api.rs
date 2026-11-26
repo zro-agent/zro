@@ -226,8 +226,14 @@ pub(super) async fn get_tools(State(state): State<AppState>) -> Json<Vec<ToolSco
     )
 }
 
+/// Configured agents plus the ones a folder under `extensions/` adds. Extension agents
+/// are read-only: saving the list only writes the configured ones back.
 pub(super) async fn get_agents(State(state): State<AppState>) -> Json<Vec<AgentProfile>> {
-    Json(state.config.read().await.agents.clone())
+    let mut agents = state.config.read().await.agents.clone();
+    agents.extend(crate::backend::extension::load_agents(
+        &crate::backend::config::AppConfig::data_dir().join("extensions"),
+    ));
+    Json(agents)
 }
 
 pub(super) async fn update_agents(
