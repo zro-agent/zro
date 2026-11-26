@@ -73,7 +73,8 @@ impl AppConfig {
         }
         let legacy = Self::config_path();
         let config = if legacy.is_file() {
-            let stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&legacy)?)?;
+            let stored: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&legacy)?)?;
             let config = Self::from_stored(stored)?;
             config.save(store)?;
             let archived = legacy.with_extension("json.imported");
