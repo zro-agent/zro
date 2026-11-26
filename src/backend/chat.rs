@@ -500,6 +500,7 @@ impl ChatManager {
         Ok(())
     }
 
+    #[cfg(test)]
     pub async fn set_workspace(&self, session_id: &str, workspace: Option<&str>) -> Result<()> {
         let opened = match workspace.map(str::trim).filter(|path| !path.is_empty()) {
             Some(path) => Some(Workspace::open(path)?),

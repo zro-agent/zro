@@ -23,7 +23,6 @@ pub struct ChatRequest {
     pub message: String,
     pub api_key: Option<String>,
     pub model: Option<String>,
-    pub agent_id: Option<String>,
 }
 
 #[derive(Serialize)]

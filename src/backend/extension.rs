@@ -28,8 +28,6 @@ struct ToolManifest {
     name: String,
     description: String,
     command: String,
-    #[serde(default)]
-    parameters: Value,
 }
 
 /// Reads every `*/tool.json` folder. A broken one is skipped and logged, never fatal:
