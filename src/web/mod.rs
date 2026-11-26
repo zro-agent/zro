@@ -10,6 +10,7 @@ use axum::{
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tower_http::cors::{Any, CorsLayer};
+use tower_http::services::ServeFile;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -26,6 +27,10 @@ pub fn create_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(pages::chat_page))
         .route("/settings", get(|| async { Redirect::to("/#settings") }))
+        .route_service(
+            "/vendor/marked.min.js",
+            ServeFile::new("src/web/assets/marked.min.js"),
+        )
         .route("/api/chat", post(api::chat_handler))
         .route("/api/chat/stream", get(api::chat_stream_handler))
         .route("/api/session", post(api::create_session))

@@ -452,14 +452,14 @@ pub(super) async fn chat_stream_handler(
         let mut deltas = match result {
             Ok(deltas) => deltas,
             Err(error) => {
+                tracing::warn!(%error, "chat stream failed to start");
                 let _ = sender.send(Err(error.to_string()));
                 return;
             }
         };
+        // Keeps running when the client disconnects, so the turn is still saved.
         while let Some(delta) = deltas.next().await {
-            if sender.send(delta).is_err() {
-                return;
-            }
+            let _ = sender.send(delta);
         }
     });
 
@@ -468,7 +468,12 @@ pub(super) async fn chat_stream_handler(
         let mut receiver = receiver;
         while let Some(delta) = receiver.recv().await {
             let event = match delta {
-                Ok(text) => Event::default().event("delta").data(text),
+                // Every fragment becomes its own event, even when it holds newlines.
+                Ok(text) => text
+                    .split_inclusive('\n')
+                    .fold(Event::default().event("delta"), |event, line| {
+                        event.data(line.trim_end_matches('\n'))
+                    }),
                 Err(error) => Event::default().event("error").data(error),
             };
             yield Ok(event);

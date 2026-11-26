@@ -39,7 +39,24 @@
         .avatar { width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 0.875rem; font-weight: 600; flex-shrink: 0; }
         .message.user .avatar { background: #2a2a38; color: var(--text); }
         .message.assistant .avatar { background: var(--accent); color: #0b0b10; }
-        .bubble { padding: 0.75rem 1rem; border-radius: 1rem; line-height: 1.5; white-space: pre-wrap; word-wrap: break-word; }
+        .bubble { padding: 0.75rem 1rem; border-radius: 1rem; line-height: 1.5; word-wrap: break-word; min-width: 0; }
+        .bubble > :first-child { margin-top: 0; }
+        .bubble > :last-child { margin-bottom: 0; }
+        .bubble p, .bubble ul, .bubble ol, .bubble pre, .bubble blockquote, .bubble table { margin: 0.5rem 0; }
+        .bubble ul, .bubble ol { padding-left: 1.4rem; }
+        .bubble li { margin: 0.15rem 0; }
+        .bubble h1, .bubble h2, .bubble h3, .bubble h4 { margin: 0.75rem 0 0.4rem; line-height: 1.3; }
+        .bubble h1 { font-size: 1.3rem; } .bubble h2 { font-size: 1.15rem; } .bubble h3 { font-size: 1.02rem; } .bubble h4 { font-size: 0.95rem; }
+        .bubble code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.875em; background: #0e0e16; border: 1px solid var(--line); border-radius: 0.3rem; padding: 0.1rem 0.3rem; }
+        .bubble pre { background: #0e0e16; border: 1px solid var(--line); border-radius: 0.5rem; padding: 0.6rem 0.75rem; overflow-x: auto; }
+        .bubble pre code { background: none; border: 0; padding: 0; font-size: 0.85em; line-height: 1.45; }
+        .bubble blockquote { border-left: 3px solid var(--line); padding-left: 0.75rem; color: var(--muted); }
+        .bubble a { color: var(--accent); }
+        .bubble table { border-collapse: collapse; display: block; overflow-x: auto; }
+        .bubble th, .bubble td { border: 1px solid var(--line); padding: 0.3rem 0.55rem; text-align: left; }
+        .bubble th { background: #0e0e16; }
+        .bubble hr { border: 0; border-top: 1px solid var(--line); margin: 0.75rem 0; }
+        .bubble img { max-width: 100%; }
         .message.user .bubble { background: #2a2a38; color: var(--text); border-bottom-right-radius: 0.25rem; }
         .message.assistant .bubble { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-bottom-left-radius: 0.25rem; }
         .input-area { padding: 1rem 0 0; border-top: 1px solid var(--line); }
@@ -188,6 +205,8 @@
     </main>
 
     <div class="toast" id="toast"></div>
+    <!-- Local copy so the chat page needs no network and no CDN trust. -->
+    <script src="/vendor/marked.min.js"></script>
     <script>
         let sessionId = null;
         let sessionTitle = '';
@@ -396,6 +415,18 @@
             document.getElementById('rename-session').disabled = !sessionId;
         }
 
+        const escapeText = text => String(text ?? '')
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        const escapeAttr = escapeText;
+
+        function markdownToHtml(text) {
+            // Markdown cannot inject HTML (raw HTML is escaped), so a plain parse is enough.
+            const renderer = new marked.Renderer();
+            renderer.html = token => escapeText(token.text);
+            return marked.parse(String(text ?? ''), { renderer });
+        }
+
         function escapeHtml(text) {
             const div = document.createElement('div');
             div.textContent = text;
@@ -406,7 +437,11 @@
             emptyState.style.display = 'none';
             const msgDiv = document.createElement('div');
             msgDiv.className = `message ${role}`;
-            msgDiv.innerHTML = `<div class="avatar">${role === 'user' ? 'You' : 'AI'}</div><div class="bubble">${escapeHtml(content)}</div>`;
+            msgDiv.innerHTML = `<div class="avatar">${role === 'user' ? 'You' : 'AI'}</div><div class="bubble"></div>`;
+            // A failed turn has nothing to format.
+            const bubble = msgDiv.querySelector('.bubble');
+            if (role === 'assistant' && !content.startsWith('Error: ')) bubble.innerHTML = markdownToHtml(content);
+            else bubble.textContent = content;
             messagesEl.appendChild(msgDiv);
             messagesEl.scrollTop = messagesEl.scrollHeight;
             renderTitle();
@@ -430,7 +465,7 @@
             const append = chunk => {
                 text += chunk;
                 if (target === sessionId) {
-                    bubble.textContent = text;
+                    bubble.innerHTML = markdownToHtml(text);
                     messagesEl.scrollTop = messagesEl.scrollHeight;
                 }
             };
@@ -464,7 +499,7 @@
             addMessage('user', content);
             const loadingDiv = showLoading();
             const bubble = loadingDiv.querySelector('.bubble');
-            bubble.textContent = '';
+            bubble.textContent = '…';
             streamReply(target, content, bubble, failure => {
                 if (target === sessionId) loadingDiv.remove();
                 isLoading = false;
