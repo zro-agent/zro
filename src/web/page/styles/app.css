@@ -31,9 +31,8 @@
 
   --focus: var(--cyan);
 
-  /* Typography: a book serif to read, one mono voice for chrome. */
-  --font-body: Georgia, "Iowan Old Style", "Times New Roman", serif;
-  --font-mono: "IBM Plex Mono", "DejaVu Sans Mono", ui-monospace, monospace;
+  /* One voice everywhere: the mono face is the whole app. */
+  --font-ui: "IBM Plex Mono", "DejaVu Sans Mono", ui-monospace, monospace;
 }
 
 *,
@@ -54,7 +53,7 @@ body {
 }
 
 body {
-  font: 15px/1.6 var(--font-body);
+  font: 14px/1.6 var(--font-ui);
   color: var(--text);
   background: var(--bg);
 }
@@ -71,31 +70,13 @@ textarea {
   color: inherit;
 }
 
-/* Chrome speaks in mono: labels, buttons, chips, small print. */
-button,
-input,
-select,
-.top h1,
-.chip,
-.chips button,
-.turn-inner strong,
-.rail-empty,
-.chat-row small,
-.field,
-.list button,
-.tool-row,
-.toast {
-  font-family: var(--font-mono);
-  letter-spacing: 0.01em;
-}
-
+/* Size never changes with context; weight and colour do. */
 button {
   background: var(--bg-input);
   border: 1px solid var(--line);
   border-radius: 6px;
   padding: 4px 10px;
   cursor: pointer;
-  font-size: 13px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
@@ -211,7 +192,6 @@ button:disabled {
 
 .rail-empty {
   color: var(--text-dim);
-  font-size: 13px;
   margin: 6px 8px;
 }
 
@@ -232,7 +212,6 @@ button:disabled {
 
 .top h1 {
   margin: 0;
-  font-size: 13px;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   overflow: hidden;
@@ -310,7 +289,6 @@ button:disabled {
   border-radius: 4px;
   background: var(--bg);
   padding: 3px 10px;
-  font-size: 13px;
   cursor: pointer;
 }
 
@@ -457,14 +435,12 @@ button:disabled {
 .section p {
   margin: 0;
   color: var(--text-dim);
-  font-size: 13px;
 }
 
 .field {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 13px;
   color: var(--text-dim);
 }
 
@@ -480,13 +456,6 @@ button:disabled {
 
 .field textarea {
   resize: vertical;
-  font-family: var(--font-mono);
-  font-size: 13px;
-}
-
-.composer textarea {
-  font-family: var(--font-body);
-  font-size: 15px;
 }
 
 .row {
@@ -524,7 +493,6 @@ button:disabled {
   padding: 4px 8px;
   text-align: left;
   cursor: pointer;
-  font-size: 13px;
 }
 
 .list button:hover:not(:disabled) {
@@ -535,7 +503,6 @@ button:disabled {
   display: flex;
   gap: 8px;
   padding: 4px 8px;
-  font-size: 13px;
 }
 
 .tool-row code {
@@ -556,7 +523,6 @@ button:disabled {
   border: 1px solid var(--line);
   background: var(--bg-raised);
   color: var(--text);
-  font-size: 13px;
 }
 
 .toast.error {
@@ -585,8 +551,6 @@ button:disabled {
 
 .prose code,
 .prose pre {
-  font-family: var(--font-mono);
-  font-size: 13px;
 }
 
 .prose code {
