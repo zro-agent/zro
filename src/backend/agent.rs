@@ -131,7 +131,7 @@ impl Agent for MainAgent {
             let mut stream: StreamingResult = self
                 .runtime
                 .prompt(prompt.clone())
-                .max_turns(16)
+                .max_turns(64)
                 .history(history.iter().cloned())
                 .stream();
             let cancel = self.cancel.clone();
@@ -166,7 +166,7 @@ impl Agent for MainAgent {
                 .runtime
                 .prompt(prompt.clone())
                 // One turn is the model reply; more are needed when it calls tools.
-                .max_turns(16)
+                .max_turns(64)
                 .history(history.iter().cloned())
                 .await?;
             Ok(response.output())
