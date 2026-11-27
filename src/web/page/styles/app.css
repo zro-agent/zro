@@ -1,55 +1,77 @@
-/* Layout only: where things sit and how they scroll. Color and type come from the browser. */
+/* A chat app, bare minimum: three regions, a gear for settings, model on the right. */
 
-/* The page fills the window; nothing but the panes scrolls. */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
 html,
-body,
-#app {
-  height: 100vh;
+body {
+  height: 100%;
   margin: 0;
-  display: flex;
+}
+
+/* The app is the window; each view fills it so only its own pane scrolls. */
+#app {
+  height: 100%;
+}
+
+body {
+  font: 15px/1.5 system-ui, sans-serif;
+  color: #222;
+  background: #fff;
 }
 
 [hidden] {
-  display: none;
+  display: none !important;
 }
 
-/* Two columns: a rail of chats beside the transcript. */
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+/* ---------- chat: rail, conversation, composer ---------- */
 .view-chat {
-  flex: 1;
-  min-width: 0;
   display: flex;
 }
 
 .rail {
-  width: 15rem;
-  flex: 0 0 15rem;
+  width: 220px;
+  flex: none;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  gap: 8px;
+  padding: 10px;
+  border-right: 1px solid #ddd;
+  background: #fafafa;
+}
+
+.rail button {
+  text-align: left;
 }
 
 .chat-list {
   flex: 1;
   overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .chat-row {
   display: flex;
   align-items: center;
+  border-radius: 6px;
 }
 
-.chat-row.active .chat-title {
-  font-weight: 600;
-}
-
-.turn + .turn {
-  margin-top: 1rem;
-}
-
-/* While a reply streams, a caret marks where the text keeps growing. */
-.caret::after {
-  content: "▍";
-  margin-left: 1px;
+.chat-row:hover,
+.chat-row.active {
+  background: #eee;
 }
 
 .chat-open {
@@ -57,18 +79,40 @@ body,
   min-width: 0;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
   background: none;
   border: 0;
-  padding: 0;
+  padding: 6px 8px;
   text-align: left;
+  cursor: pointer;
 }
 
 .chat-title {
-  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.chat-row small {
+  color: #888;
+  font-size: 12px;
+}
+
+.chat-row [data-action] {
+  border: 0;
+  background: none;
+  padding: 4px 6px;
+  cursor: pointer;
+  opacity: 0.5;
+}
+
+.chat-row [data-action]:hover {
+  opacity: 1;
+}
+
+.rail-empty {
+  color: #888;
+  font-size: 13px;
+  margin: 6px 8px;
 }
 
 .main {
@@ -78,100 +122,221 @@ body,
   flex-direction: column;
 }
 
-/* Header, transcript, composer: the transcript takes the leftover height. */
 .top {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  gap: 10px;
+  padding: 8px 16px;
+  border-bottom: 1px solid #ddd;
+}
+
+.top h1 {
+  margin: 0;
+  font-size: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.top .select {
+  margin-left: auto;
+}
+
+/* Settings headers push the way back; nothing else sits on that line. */
+#close-settings {
+  margin-left: auto;
 }
 
 .chip {
-  max-width: 16rem;
+  font-size: 12px;
+  color: #666;
+  border: 1px solid #ddd;
+  border-radius: 999px;
+  padding: 1px 8px;
+  max-width: 220px;
   overflow: hidden;
-  white-space: nowrap;
   text-overflow: ellipsis;
-}
-
-.top-right {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
+  white-space: nowrap;
 }
 
 .scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  padding: 16px;
 }
 
-/* Centered column, wide by default so flex children fill it. */
 .empty,
-.turn,
-.composer,
-.settings-inner {
+.turn-inner,
+.composer {
   width: 100%;
-  max-width: 46rem;
+  max-width: 720px;
   margin: 0 auto;
 }
 
-/* The empty state sits in the middle of the transcript, not at its top. */
 .empty {
   height: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 0.8rem;
+  gap: 12px;
   text-align: center;
+  color: #666;
+}
+
+.empty h2 {
+  margin: 0;
+  font-size: 22px;
+  color: #222;
+}
+
+.empty p {
+  margin: 0;
+  max-width: 380px;
 }
 
 .chips {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 0.4rem;
+  gap: 6px;
+}
+
+.chips button {
+  border: 1px solid #ddd;
+  border-radius: 999px;
+  background: #fff;
+  padding: 3px 10px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.chips button:hover {
+  background: #f4f4f4;
+}
+
+.turn {
+  padding: 8px 0;
+}
+
+.turn + .turn {
+  border-top: 1px solid #f0f0f0;
+}
+
+.turn-inner strong {
+  display: block;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #999;
+  margin-bottom: 2px;
+}
+
+.turn.user .turn-inner {
+  border-left: 3px solid #ddd;
+  padding-left: 10px;
+}
+
+.caret::after {
+  content: "▍";
+  margin-left: 1px;
+}
+
+.composer {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #ccc;
+  border-radius: 10px;
+  margin: 0 auto 12px;
+  background: #fff;
+}
+
+.composer:focus-within {
+  border-color: #888;
 }
 
 .composer textarea {
-  display: block;
-  width: 100%;
-  max-height: 12rem;
+  border: 0;
+  outline: none;
   resize: none;
+  padding: 10px 12px 4px;
+  max-height: 200px;
+  background: none;
 }
 
 .composer-actions {
   display: flex;
-  align-items: center;
-  gap: 0.4rem;
+  gap: 8px;
+  padding: 0 8px 8px;
 }
 
 .composer-actions .spacer {
   margin-left: auto;
 }
 
-/* Settings: one column of sections that scrolls on its own. */
+/* ---------- settings: one column of sections ---------- */
+.view-chat,
 .settings {
-  flex: 1;
+  height: 100%;
+}
+
+.settings {
   overflow-y: auto;
+  padding: 16px;
+}
+
+.settings-inner {
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
 }
 
 .section {
   display: flex;
   flex-direction: column;
-  gap: 0.6rem;
+  gap: 10px;
+  padding: 16px 0;
+  border-top: 1px solid #eee;
+}
+
+.section h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.section p {
+  margin: 0;
+  color: #666;
+  font-size: 13px;
 }
 
 .field {
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
+  gap: 4px;
+  font-size: 13px;
+  color: #555;
+}
+
+.field input,
+.field textarea {
+  border: 1px solid #ccc;
+  border-radius: 6px;
+  padding: 6px 8px;
+  color: #222;
+}
+
+.field textarea {
+  resize: vertical;
+  font-family: ui-monospace, monospace;
+  font-size: 13px;
 }
 
 .row {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 6px;
 }
 
 .row > input {
@@ -188,35 +353,132 @@ body,
   list-style: none;
   margin: 0;
   padding: 0;
-  max-height: 18rem;
+  max-height: 220px;
   overflow-y: auto;
+  border: 1px solid #eee;
+  border-radius: 6px;
 }
 
 .list button {
   display: flex;
-  gap: 0.45rem;
+  gap: 8px;
   width: 100%;
   background: none;
   border: 0;
-  padding: 0;
+  padding: 4px 8px;
   text-align: left;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.list button:hover:not(:disabled) {
+  background: #f6f6f6;
 }
 
 .tool-row {
   display: flex;
-  gap: 0.5rem;
+  gap: 8px;
+  padding: 4px 8px;
+  font-size: 13px;
+}
+
+.tool-row code {
+  font-size: 12px;
+}
+
+.tool-row span {
+  color: #777;
 }
 
 .toast {
   position: fixed;
-  right: 1rem;
-  bottom: 1rem;
+  right: 16px;
+  bottom: 16px;
   margin: 0;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: #222;
+  color: #fff;
+  font-size: 13px;
 }
 
-/* Narrow screens: the rail folds away, the transcript keeps the width. */
+.toast.error {
+  background: #b3261e;
+}
+
+/* ---------- markdown replies ---------- */
+.prose > :first-child {
+  margin-top: 0;
+}
+
+.prose > :last-child {
+  margin-bottom: 0;
+}
+
+.prose p {
+  margin: 0.5em 0;
+}
+
+.prose code,
+.prose pre {
+  font-family: ui-monospace, monospace;
+  font-size: 13px;
+}
+
+.prose code {
+  background: #f4f4f4;
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+
+.prose pre {
+  background: #f7f7f7;
+  border: 1px solid #eee;
+  border-radius: 8px;
+  padding: 10px 12px;
+  overflow-x: auto;
+}
+
+.prose pre code {
+  background: none;
+  padding: 0;
+}
+
+.prose ul,
+.prose ol {
+  margin: 0.5em 0;
+  padding-left: 1.3em;
+}
+
+.prose blockquote {
+  margin: 0.5em 0;
+  padding-left: 10px;
+  border-left: 3px solid #ddd;
+  color: #555;
+}
+
+.prose img {
+  max-width: 100%;
+}
+
+.prose table {
+  border-collapse: collapse;
+}
+
+.prose th,
+.prose td {
+  border: 1px solid #ddd;
+  padding: 4px 8px;
+  text-align: left;
+}
+
+/* ---------- narrow screens ---------- */
 @media (max-width: 700px) {
   .rail {
+    display: none;
+  }
+
+  .chip {
     display: none;
   }
 }

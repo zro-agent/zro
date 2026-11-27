@@ -9,9 +9,7 @@
     <header class="top">
       <h1 id="chat-title">New chat</h1>
       <span id="workspace-chip" class="chip" title="Workspace"><span id="workspace-name">no folder</span></span>
-      <div class="top-right">
-        <select id="model-select" aria-label="Model"></select>
-      </div>
+      <select id="model-select" class="select" aria-label="Model"></select>
     </header>
 
     <div id="transcript" class="scroll" aria-live="polite">
@@ -27,7 +25,7 @@
       <textarea id="composer" rows="1" placeholder="Ask, or describe a task…"></textarea>
       <div class="composer-actions">
         <span class="spacer"></span>
-        <button id="stop-reply" class="hidden">Stop</button>
+        <button id="stop-reply" hidden>Stop</button>
         <button id="send">Send</button>
       </div>
     </div>

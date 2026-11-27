@@ -87,18 +87,26 @@ const zroChat = (() => {
     function bubble() {
       const article = document.createElement("article");
       article.className = "turn";
+      const inner = document.createElement("div");
+      inner.className = "turn-inner";
       const body = document.createElement("div");
-      article.append(label("zro"), body);
+      body.className = "prose";
+      inner.append(label("zro"), body);
+      article.append(inner);
       return { article, body };
     }
 
     function turnElement(role, content) {
       const article = document.createElement("article");
       article.className = role === "user" ? "turn user" : "turn";
+      const inner = document.createElement("div");
+      inner.className = "turn-inner";
       const body = document.createElement("div");
+      body.className = "prose";
       if (role === "user" || content.startsWith("Error: ")) body.textContent = content;
       else body.innerHTML = render(content);
-      article.append(label(role === "user" ? "You" : "zro"), body);
+      inner.append(label(role === "user" ? "You" : "zro"), body);
+      article.append(inner);
       return article;
     }
 
@@ -117,7 +125,7 @@ const zroChat = (() => {
     function renderMessages(messages) {
       turns.replaceChildren();
       for (const message of messages) turns.append(turnElement(message.role, message.content));
-      $("empty-state").classList.toggle("hidden", messages.length > 0);
+      $("empty-state").hidden = messages.length > 0;
       scrollDown(true);
     }
 
@@ -135,7 +143,7 @@ const zroChat = (() => {
         turns.replaceChildren();
         for (const message of draft.prior) turns.append(turnElement(message.role, message.content));
         turns.append(draft.reply);
-        $("empty-state").classList.add("hidden");
+        $("empty-state").hidden = true;
       } else {
         renderMessages(await api.messages(id));
       }
@@ -165,7 +173,7 @@ const zroChat = (() => {
 
     function setBusy(busy) {
       send.disabled = busy;
-      stop.classList.toggle("hidden", !busy);
+      stop.hidden = !busy;
     }
 
     // Shrink to nothing, measure the wrapped text, then cap it so the transcript keeps its room.
@@ -183,7 +191,7 @@ const zroChat = (() => {
 
       const prior = turnCount() ? await api.messages(target) : [];
       turns.append(turnElement("user", text));
-      $("empty-state").classList.add("hidden");
+      $("empty-state").hidden = true;
 
       const reply = bubble();
       reply.body.classList.add("caret");
