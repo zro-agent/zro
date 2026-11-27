@@ -3,30 +3,34 @@
 :root {
   color-scheme: dark;
 
-  /* Surfaces, darkest to lightest. */
-  --bg: #16181b;
-  --bg-raised: #1d2024;
-  --bg-input: #22262b;
-  --line: #2c3138;
+  /* Warm paper: brown-black surfaces, faded ink, amber terminal glow. */
+  --bg: #14110f;
+  --bg-raised: #1c1814;
+  --bg-input: #252019;
+  --line: #3b3128;
 
-  /* Text. */
-  --text: #e4e7ea;
-  --text-dim: #9aa2ac;
+  /* Text: aged parchment, not white. */
+  --text: #eadfc9;
+  --text-dim: #a2927a;
 
   /* One accent for every interactive or highlighted element. */
-  --accent: #e0a35a;
-  --accent-soft: rgba(224, 163, 90, 0.12);
-  --accent-line: rgba(224, 163, 90, 0.45);
-  --accent-fg: #16181b;
+  --accent: #e8a33d;
+  --accent-soft: rgba(232, 163, 61, 0.14);
+  --accent-line: rgba(232, 163, 61, 0.45);
+  --accent-fg: #14110f;
 
-  /* The user's turn is the only non-accent highlight. */
-  --user-bg: #202c3a;
-  --user-line: #3d5a7a;
+  /* The user's turn: old green console, the one non-accent highlight. */
+  --user-bg: #1f2a26;
+  --user-line: #4b6b53;
 
   /* Status: one tone, used for failed replies and error toasts. */
-  --bad: #e0705f;
+  --bad: #d9644a;
 
   --focus: var(--accent-line);
+
+  /* Typography: a book serif to read, one mono voice for chrome. */
+  --font-body: Georgia, "Iowan Old Style", "Times New Roman", serif;
+  --font-mono: "IBM Plex Mono", "DejaVu Sans Mono", ui-monospace, monospace;
 }
 
 *,
@@ -47,7 +51,7 @@ body {
 }
 
 body {
-  font: 15px/1.5 system-ui, sans-serif;
+  font: 15px/1.6 var(--font-body);
   color: var(--text);
   background: var(--bg);
 }
@@ -64,12 +68,33 @@ textarea {
   color: inherit;
 }
 
+/* Chrome speaks in mono: labels, buttons, chips, small print. */
+button,
+input,
+select,
+.top h1,
+.chip,
+.chips button,
+.turn-inner strong,
+.rail-empty,
+.chat-row small,
+.field,
+.list button,
+.tool-row,
+.toast {
+  font-family: var(--font-mono);
+  letter-spacing: 0.01em;
+}
+
 button {
   background: var(--bg-input);
   border: 1px solid var(--line);
   border-radius: 6px;
   padding: 4px 10px;
   cursor: pointer;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
 }
 
 button:hover {
@@ -203,7 +228,9 @@ button:disabled {
 
 .top h1 {
   margin: 0;
-  font-size: 15px;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -222,7 +249,7 @@ button:disabled {
   font-size: 12px;
   color: var(--text-dim);
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: 4px;
   padding: 1px 8px;
   max-width: 220px;
   overflow: hidden;
@@ -277,7 +304,7 @@ button:disabled {
 .chips button {
   border: 1px solid var(--line);
   background: var(--bg-input);
-  border-radius: 999px;
+  border-radius: 4px;
   background: var(--bg);
   padding: 3px 10px;
   font-size: 13px;
@@ -421,8 +448,13 @@ button:disabled {
 
 .field textarea {
   resize: vertical;
-  font-family: ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-size: 13px;
+}
+
+.composer textarea {
+  font-family: var(--font-body);
+  font-size: 15px;
 }
 
 .row {
@@ -521,7 +553,7 @@ button:disabled {
 
 .prose code,
 .prose pre {
-  font-family: ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-size: 13px;
 }
 
@@ -564,6 +596,7 @@ button:disabled {
   padding-left: 10px;
   border-left: 3px solid var(--accent-line);
   color: var(--text-dim);
+  font-style: italic;
 }
 
 .prose hr {
