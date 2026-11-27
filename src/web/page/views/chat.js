@@ -37,14 +37,13 @@ const zroChat = (() => {
       chatList.replaceChildren();
       if (!sessions.length) {
         const empty = document.createElement("p");
-        empty.className = "rail-empty";
         empty.textContent = "No chats yet.";
         chatList.append(empty);
         return;
       }
       for (const session of sessions) {
         const row = document.createElement("div");
-        row.className = `chat-row${session.id === sessionId ? " active" : ""}`;
+        row.className = session.id === sessionId ? "chat-row active" : "chat-row";
 
         const open = document.createElement("button");
         open.className = "chat-open";
@@ -52,28 +51,23 @@ const zroChat = (() => {
         const title = document.createElement("span");
         title.className = "chat-title";
         title.textContent = session.title;
-        const meta = document.createElement("span");
-        meta.className = "chat-meta";
+        const meta = document.createElement("small");
         meta.textContent = `${session.message_count} message${session.message_count === 1 ? "" : "s"}`;
         open.append(title, meta);
 
-        const actions = document.createElement("div");
-        actions.className = "chat-actions";
         const rename = document.createElement("button");
-        rename.className = "btn btn-ghost btn-xs";
         rename.dataset.action = "rename";
         rename.dataset.id = session.id;
         rename.title = "Rename";
         rename.textContent = "✎";
+
         const remove = document.createElement("button");
-        remove.className = "btn btn-ghost btn-xs btn-danger";
         remove.dataset.action = "delete";
         remove.dataset.id = session.id;
         remove.title = "Delete";
         remove.textContent = "×";
-        actions.append(rename, remove);
 
-        row.append(open, actions);
+        row.append(open, rename, remove);
         chatList.append(row);
       }
     }
@@ -85,8 +79,7 @@ const zroChat = (() => {
     }
 
     function label(text) {
-      const element = document.createElement("div");
-      element.className = "turn-label";
+      const element = document.createElement("strong");
       element.textContent = text;
       return element;
     }
@@ -94,26 +87,18 @@ const zroChat = (() => {
     function bubble() {
       const article = document.createElement("article");
       article.className = "turn";
-      const inner = document.createElement("div");
-      inner.className = "turn-inner";
       const body = document.createElement("div");
-      body.className = "prose";
-      inner.append(label("zro"), body);
-      article.append(inner);
+      article.append(label("zro"), body);
       return { article, body };
     }
 
     function turnElement(role, content) {
       const article = document.createElement("article");
-      article.className = `turn${role === "user" ? " user" : ""}`;
-      const inner = document.createElement("div");
-      inner.className = "turn-inner";
+      article.className = role === "user" ? "turn user" : "turn";
       const body = document.createElement("div");
-      body.className = "prose";
       if (role === "user" || content.startsWith("Error: ")) body.textContent = content;
       else body.innerHTML = render(content);
-      inner.append(label(role === "user" ? "You" : "zro"), body);
-      article.append(inner);
+      article.append(label(role === "user" ? "You" : "zro"), body);
       return article;
     }
 
@@ -183,8 +168,9 @@ const zroChat = (() => {
       stop.classList.toggle("hidden", !busy);
     }
 
+    // Shrink to nothing, measure the wrapped text, then cap it so the transcript keeps its room.
     function autosize() {
-      composer.style.height = "auto";
+      composer.style.height = "0";
       composer.style.height = `${Math.min(composer.scrollHeight, 200)}px`;
     }
 
@@ -302,7 +288,7 @@ const zroChat = (() => {
       const chips = $("empty-chips");
       for (const suggestion of SUGGESTIONS) {
         const chip = document.createElement("button");
-        chip.className = "btn btn-ghost btn-xs";
+        chip.className = "chip";
         chip.textContent = suggestion;
         chip.addEventListener("click", () => {
           composer.value = suggestion;

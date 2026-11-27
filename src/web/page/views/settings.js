@@ -34,9 +34,12 @@ const zroSettings = (() => {
 
     function toast(message, kind = "ok") {
       toastBox.textContent = message;
-      toastBox.className = `toast${kind === "error" ? " error" : ""}`;
+      toastBox.classList.toggle("error", kind === "error");
+      toastBox.hidden = false;
       clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => toastBox.classList.add("hidden"), 2600);
+      toastTimer = setTimeout(() => {
+        toastBox.hidden = true;
+      }, 2600);
     }
 
     async function loadConfig() {
@@ -66,7 +69,6 @@ const zroSettings = (() => {
           const item = document.createElement("li");
           const button = document.createElement("button");
           const marker = document.createElement("span");
-          marker.className = "marker";
           marker.textContent = entry.directory ? "▸" : "·";
           const name = document.createElement("span");
           name.textContent = entry.name;
@@ -89,10 +91,8 @@ const zroSettings = (() => {
           const item = document.createElement("li");
           item.className = "tool-row";
           const name = document.createElement("code");
-          name.className = "tool-name";
           name.textContent = tool.name;
           const description = document.createElement("span");
-          description.className = "hint";
           description.textContent = tool.description;
           item.append(name, description);
           toolList.append(item);
