@@ -6,12 +6,6 @@
   </aside>
 
   <div class="main">
-    <header class="top">
-      <h1 id="chat-title">New chat</h1>
-      <span id="workspace-chip" class="chip" title="Workspace"><span id="workspace-name">no folder</span></span>
-      <select id="model-select" class="select" aria-label="Model"></select>
-    </header>
-
     <div id="transcript" class="scroll" aria-live="polite">
       <div id="empty-state" class="empty">
         <h2>zro</h2>
@@ -24,7 +18,7 @@
     <div class="composer">
       <textarea id="composer" rows="1" placeholder="Ask, or describe a task…"></textarea>
       <div class="composer-actions">
-        <span class="spacer"></span>
+        <select id="model-select" aria-label="Model" title="Model"></select>
         <button id="stop-reply" hidden>Stop</button>
         <button id="send">Send</button>
       </div>

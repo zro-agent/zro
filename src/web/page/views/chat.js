@@ -74,7 +74,6 @@ const zroChat = (() => {
 
     function renderTitle() {
       const current = sessions.find((s) => s.id === sessionId);
-      $("chat-title").textContent = current ? current.title : "New chat";
       document.title = current ? `${current.title} · zro` : "zro";
     }
 
@@ -323,10 +322,10 @@ const zroChat = (() => {
       async refreshWorkspace() {
         try {
           const config = await api.config();
-          $("workspace-name").textContent = config.workspace ? config.workspace.split("/").pop() : "no folder";
-          $("workspace-chip").title = config.workspace ?? "No workspace";
+          const folder = config.workspace ?? "No workspace";
+          modelSelect.title = `Workspace: ${folder}`;
         } catch {
-          $("workspace-name").textContent = "no folder";
+          modelSelect.title = "Workspace: no folder";
         }
       },
     };

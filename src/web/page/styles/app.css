@@ -228,18 +228,6 @@ button:disabled {
   margin-left: auto;
 }
 
-.chip {
-  font-size: 12px;
-  color: var(--text-dim);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 1px 8px;
-  max-width: 220px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .scroll {
   flex: 1;
   min-height: 0;
@@ -394,12 +382,37 @@ button:disabled {
 
 .composer-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
   padding: 0 8px 8px;
 }
 
-.composer-actions .spacer {
+/* Model picker sits at the composer's left, understated next to Send. */
+#model-select {
+  min-width: 0;
+  max-width: 50%;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-size: 12px;
+  color: var(--text-dim);
+  text-overflow: ellipsis;
+}
+
+#model-select:hover {
+  border-color: var(--accent-line);
+  color: var(--text);
+}
+
+/* Send is pushed to the right edge; Stop rides beside it. */
+#stop-reply,
+#send {
   margin-left: auto;
+}
+
+#stop-reply + #send {
+  margin-left: 0;
 }
 
 /* ---------- settings: one column of sections ---------- */
@@ -630,10 +643,6 @@ button:disabled {
 /* ---------- narrow screens ---------- */
 @media (max-width: 700px) {
   .rail {
-    display: none;
-  }
-
-  .chip {
     display: none;
   }
 }
