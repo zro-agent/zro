@@ -387,8 +387,9 @@ button:disabled {
   padding: 0 8px 8px;
 }
 
-/* Model picker sits at the composer's left, understated next to Send. */
+/* The whole action row hangs on the right edge, model picker included. */
 #model-select {
+  margin-left: auto;
   min-width: 0;
   max-width: 50%;
   background: var(--bg);
@@ -403,16 +404,6 @@ button:disabled {
 #model-select:hover {
   border-color: var(--accent-line);
   color: var(--text);
-}
-
-/* Send is pushed to the right edge; Stop rides beside it. */
-#stop-reply,
-#send {
-  margin-left: auto;
-}
-
-#stop-reply + #send {
-  margin-left: 0;
 }
 
 /* ---------- settings: one column of sections ---------- */
