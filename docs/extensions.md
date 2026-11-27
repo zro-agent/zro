@@ -11,8 +11,8 @@ The host side is `extensions.rs` only. The core lists its two obligations
 
 ```mermaid
 flowchart LR
-    S[startup or /reload] --> U1["~/.my-agent/extensions/*/"]
-    S --> U2["./.my-agent/extensions/*/"]
+    S[startup or /reload] --> U1["~/.zrocore/extensions/*/"]
+    S --> U2["./.zrocore/extensions/*/"]
     U1 --> D{which file?}
     U2 --> D
     D -->|plugin.py| PY["python3 plugin.py"]
@@ -25,8 +25,8 @@ flowchart LR
 - Self-contained in a single `src/extensions.rs` module.
 - Uses `tokio::process::Command` and `serde_json`. No `rmcp`, no plugin crates.
 - Scanned on startup and on `/reload`:
-  - `~/.my-agent/extensions/*/`
-  - `./.my-agent/extensions/*/`
+  - `~/.zrocore/extensions/*/` (user installs)
+  - `./.zrocore/extensions/*/` (per project)
 - A project plugin with the same name wins over a user plugin (last scanned wins,
   project folders scanned second).
 - No manifest file. The first matching entry in a folder decides how to run it:
