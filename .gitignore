@@ -1,5 +1,1 @@
 /target
-/frontend/node_modules
-
-# Built frontend from `npm run build`
-/src/web/page/

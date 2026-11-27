@@ -1,5 +1,4 @@
 mod api;
-mod pages;
 
 use crate::backend::{chat::ChatManager, config::AppConfig};
 use axum::{
@@ -11,7 +10,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tower_http::{
     cors::{Any, CorsLayer},
-    services::ServeDir,
+    services::{ServeDir, ServeFile},
 };
 
 #[derive(Clone)]
@@ -28,7 +27,7 @@ pub fn create_router(state: AppState) -> Router {
         .allow_headers(Any);
 
     Router::new()
-        .route("/", get(pages::chat_page))
+        .route_service("/", ServeFile::new("src/web/page/index.html"))
         .route("/settings", get(|| async { Redirect::to("/#settings") }))
         .route("/api/chat", post(api::chat_handler))
         .route("/api/chat/stream", get(api::chat_stream_handler))
@@ -52,7 +51,8 @@ pub fn create_router(state: AppState) -> Router {
             "/api/models",
             post(api::list_models).get(api::list_models_saved),
         )
-        .nest_service("/views", ServeDir::new("frontend/public/views"))
+        // Plain files: no build step, no bundler.
+        .nest_service("/assets", ServeDir::new("src/web/page"))
         .layer(cors)
         .with_state(state)
 }
