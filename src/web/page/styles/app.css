@@ -3,31 +3,31 @@
 :root {
   color-scheme: dark;
 
-  /* Ember: scorched black surfaces, hazard-tape ink. No blue anywhere. */
-  --bg: #100c0a;
-  --bg-raised: #1a1310;
-  --bg-input: #241a15;
-  --line: #3d2a20;
+  /* Grey night: neutral cool grey, no colour cast. */
+  --bg: #0e1013;
+  --bg-raised: #16191d;
+  --bg-input: #1e2228;
+  --line: #31363e;
 
-  /* Text: warm bone. */
-  --text: #f5e9df;
-  --text-dim: #b09280;
+  /* Text: clean paper white. */
+  --text: #e9edf2;
+  --text-dim: #97a1ad;
 
-  /* Signal orange is the accent; sodium yellow is the second voice. */
-  --accent: #ff6a1a;
-  --accent-soft: rgba(255, 106, 26, 0.14);
-  --accent-line: rgba(255, 106, 26, 0.5);
-  --accent-glow: rgba(255, 106, 26, 0.18);
-  --signal: #ffd23f;
-  --signal-soft: rgba(255, 210, 63, 0.12);
-  --signal-fg: #100c0a;
+  /* Neon pair on plain grey: hot red-pink is the accent, sodium yellow the second voice. */
+  --accent: #ff3b6b;
+  --accent-soft: rgba(255, 59, 107, 0.14);
+  --accent-line: rgba(255, 59, 107, 0.5);
+  --accent-glow: rgba(255, 59, 107, 0.2);
+  --signal: #ffe14d;
+  --signal-soft: rgba(255, 225, 77, 0.12);
+  --signal-fg: #0e1013;
 
-  /* The user's turn: rust. */
-  --user-bg: #2b1a14;
-  --user-line: #ff6a1a;
+  /* The user's turn: neutral lift, accent edge. */
+  --user-bg: #1b2027;
+  --user-line: #ff3b6b;
 
   /* Status. */
-  --bad: #ff6a5a;
+  --bad: #ff6b5e;
 
   --focus: var(--signal);
 
@@ -98,7 +98,7 @@ button:disabled {
   cursor: default;
 }
 
-/* The primary action: a lit sodium key, so sending reads as power, not decoration. */
+/* The primary action: a lit key, so sending reads as power, not decoration. */
 #send {
   border-color: var(--signal);
   background: var(--signal);
@@ -327,7 +327,7 @@ button:disabled {
   background: var(--user-bg);
   border-color: var(--user-line);
   border-bottom-right-radius: 3px;
-  box-shadow: 0 0 10px var(--signal-soft);
+  box-shadow: 0 0 10px var(--accent-soft);
 }
 
 .turn:not(.user) .turn-inner {
@@ -344,7 +344,7 @@ button:disabled {
 }
 
 .turn.user .turn-inner strong {
-  color: var(--signal);
+  color: var(--accent);
 }
 
 .turn:not(.user) .turn-inner strong {
