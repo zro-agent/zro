@@ -3,33 +3,33 @@
 :root {
   color-scheme: dark;
 
-  /* Midnight circuit: violet-black surfaces, neon rules. */
-  --bg: #0d0a1a;
-  --bg-raised: #151130;
-  --bg-input: #1d1740;
-  --line: #2f2668;
+  /* Ember: scorched black surfaces, hazard-tape ink. No blue anywhere. */
+  --bg: #100c0a;
+  --bg-raised: #1a1310;
+  --bg-input: #241a15;
+  --line: #3d2a20;
 
-  /* Text: cold white, faded lavender. */
-  --text: #e8e6ff;
-  --text-dim: #9a93c9;
+  /* Text: warm bone. */
+  --text: #f5e9df;
+  --text-dim: #b09280;
 
-  /* Neon pair: magenta is the accent, cyan is the second voice. */
-  --accent: #ff2d95;
-  --accent-soft: rgba(255, 45, 149, 0.14);
-  --accent-line: rgba(255, 45, 149, 0.5);
-  --accent-glow: rgba(255, 45, 149, 0.15);
-  --cyan: #00f0ff;
-  --cyan-soft: rgba(0, 240, 255, 0.12);
-  --cyan-fg: #04121a;
+  /* Signal orange is the accent; sodium yellow is the second voice. */
+  --accent: #ff6a1a;
+  --accent-soft: rgba(255, 106, 26, 0.14);
+  --accent-line: rgba(255, 106, 26, 0.5);
+  --accent-glow: rgba(255, 106, 26, 0.18);
+  --signal: #ffd23f;
+  --signal-soft: rgba(255, 210, 63, 0.12);
+  --signal-fg: #100c0a;
 
-  /* The user's turn: terminal teal, the one cool block. */
-  --user-bg: #10283a;
-  --user-line: #00f0ff;
+  /* The user's turn: rust. */
+  --user-bg: #2b1a14;
+  --user-line: #ff6a1a;
 
   /* Status. */
-  --bad: #ff5c4d;
+  --bad: #ff6a5a;
 
-  --focus: var(--cyan);
+  --focus: var(--signal);
 
   /* One voice everywhere: the mono face is the whole app. */
   --font-ui: "IBM Plex Mono", "DejaVu Sans Mono", ui-monospace, monospace;
@@ -98,16 +98,16 @@ button:disabled {
   cursor: default;
 }
 
-/* The primary action: a lit cyan key, so sending reads as power, not decoration. */
+/* The primary action: a lit sodium key, so sending reads as power, not decoration. */
 #send {
-  border-color: var(--cyan);
-  background: var(--cyan);
-  color: var(--cyan-fg);
-  box-shadow: 0 0 12px var(--cyan-soft);
+  border-color: var(--signal);
+  background: var(--signal);
+  color: var(--signal-fg);
+  box-shadow: 0 0 12px var(--signal-soft);
 }
 
 #send:hover {
-  border-color: var(--cyan);
+  border-color: var(--signal);
   box-shadow: 0 0 16px var(--accent-glow);
 }
 
@@ -327,7 +327,7 @@ button:disabled {
   background: var(--user-bg);
   border-color: var(--user-line);
   border-bottom-right-radius: 3px;
-  box-shadow: 0 0 10px var(--cyan-soft);
+  box-shadow: 0 0 10px var(--signal-soft);
 }
 
 .turn:not(.user) .turn-inner {
@@ -344,7 +344,7 @@ button:disabled {
 }
 
 .turn.user .turn-inner strong {
-  color: var(--cyan);
+  color: var(--signal);
 }
 
 .turn:not(.user) .turn-inner strong {
@@ -377,8 +377,8 @@ button:disabled {
 }
 
 .composer:focus-within {
-  border-color: var(--cyan);
-  box-shadow: 0 0 12px var(--cyan-soft);
+  border-color: var(--signal);
+  box-shadow: 0 0 12px var(--signal-soft);
 }
 
 .composer textarea {
@@ -579,7 +579,7 @@ button:disabled {
 }
 
 .prose a {
-  color: var(--cyan);
+  color: var(--signal);
   text-decoration-color: var(--accent-line);
 }
 
