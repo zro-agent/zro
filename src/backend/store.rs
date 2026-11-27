@@ -132,12 +132,11 @@ impl Store {
     ) -> Result<()> {
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
-        for (role, content) in [("user", user), ("assistant", reply)] {
-            transaction.execute(
-                "INSERT INTO messages (id, session_id, role, content) VALUES (?1, ?2, ?3, ?4)",
-                params![uuid::Uuid::new_v4().to_string(), session_id, role, content],
-            )?;
-        }
+        transaction.execute(
+            "INSERT INTO messages (id, session_id, role, content) VALUES (?1, ?2, ?3, ?4)",
+            params![uuid::Uuid::new_v4().to_string(), session_id, "user", user],
+        )?;
+        // Calls are stored before the answer: the page shows them as its header.
         for (_, name, args) in calls {
             transaction.execute(
                 "INSERT INTO messages (id, session_id, role, content) VALUES (?1, ?2, ?3, ?4)",
@@ -149,6 +148,10 @@ impl Store {
                 ],
             )?;
         }
+        transaction.execute(
+            "INSERT INTO messages (id, session_id, role, content) VALUES (?1, ?2, ?3, ?4)",
+            params![uuid::Uuid::new_v4().to_string(), session_id, "assistant", reply],
+        )?;
         transaction.commit()?;
         Ok(())
     }

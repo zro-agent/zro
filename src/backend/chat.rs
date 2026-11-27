@@ -147,10 +147,11 @@ impl ChatSession {
         if cancelled {
             return Ok(());
         }
-        self.push("assistant", reply);
+        // Calls come before the answer: the page shows them as its header line.
         for (_, name, args) in &calls {
             self.push(TOOL_ROLE, &format!("{name} {args}"));
         }
+        self.push("assistant", reply);
         Ok(())
     }
 
@@ -166,16 +167,20 @@ impl ChatSession {
     /// belong to, so the model knows what it already ran instead of repeating it.
     fn history(&self, content: &str) -> Vec<Message> {
         let mut history = Vec::with_capacity(self.messages.len() + 1);
+        // Calls are stored before their answer, so they wait here until it arrives.
+        let mut ran: Vec<String> = Vec::new();
         for message in &self.messages {
             match message.role.as_str() {
                 "user" => history.push(Message::from(UserContent::text(message.content.clone()))),
-                TOOL_ROLE => {
-                    let ran = format!("[ran {}]", message.content);
-                    if let Some(Message::Assistant(turn)) = history.last_mut() {
-                        turn.content.push(AssistantContent::text(ran));
+                TOOL_ROLE => ran.push(format!("[ran {}]", message.content)),
+                _ => {
+                    let mut answer = Message::assistant(message.content.clone());
+                    if let Message::Assistant(turn) = &mut answer {
+                        turn.content
+                            .extend(ran.drain(..).map(AssistantContent::text));
                     }
+                    history.push(answer);
                 }
-                _ => history.push(Message::assistant(message.content.clone())),
             }
         }
         history.push(Message::from(UserContent::text(content.to_string())));
@@ -733,10 +738,11 @@ mod tests {
         assert!(replay.contains("bash"), "{replay}");
         assert!(replay.contains("three files"), "{replay}");
 
-        // The row is stored, so a reload keeps it, but it never reaches the chat view.
+        // The row is stored before the answer, so a reload shows it as the answer's header.
         let stored = store.messages("s1").unwrap();
-        assert_eq!(stored.len(), 3, "user, assistant, tool");
-        assert_eq!(stored[2].role, TOOL_ROLE);
+        assert_eq!(stored.len(), 3, "user, tool, assistant");
+        assert_eq!(stored[1].role, TOOL_ROLE);
+        assert_eq!(stored[2].role, "assistant");
         assert_eq!(session.get_messages().len(), 3);
     }
 
