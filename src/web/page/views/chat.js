@@ -221,8 +221,13 @@ const zroChat = (() => {
         reply.body.textContent = draft.text;
       } finally {
         reply.body.classList.remove("caret");
-        if (draft.text) reply.body.innerHTML = render(draft.text);
-        else reply.body.textContent = "Error: the reply was empty.";
+        if (draft.text) {
+          reply.body.innerHTML = render(draft.text);
+          if (draft.text.startsWith("Error: ")) reply.body.classList.add("error");
+        } else {
+          reply.body.textContent = "Error: the reply was empty.";
+          reply.body.classList.add("error");
+        }
         streaming = null;
         draft = null;
         setBusy(false);

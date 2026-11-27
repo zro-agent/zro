@@ -2,18 +2,31 @@
 
 :root {
   color-scheme: dark;
+
+  /* Surfaces, darkest to lightest. */
   --bg: #16181b;
   --bg-raised: #1d2024;
   --bg-input: #22262b;
   --line: #2c3138;
-  --line-soft: #24282d;
+
+  /* Text. */
   --text: #e4e7ea;
   --text-dim: #9aa2ac;
+
+  /* One accent for every interactive or highlighted element. */
   --accent: #e0a35a;
+  --accent-soft: rgba(224, 163, 90, 0.12);
+  --accent-line: rgba(224, 163, 90, 0.45);
+  --accent-fg: #16181b;
+
+  /* The user's turn is the only non-accent highlight. */
   --user-bg: #202c3a;
   --user-line: #3d5a7a;
-  --ok: #6cc08a;
+
+  /* Status: one tone, used for failed replies and error toasts. */
   --bad: #e0705f;
+
+  --focus: var(--accent-line);
 }
 
 *,
@@ -60,7 +73,15 @@ button {
 }
 
 button:hover {
-  border-color: var(--text-dim);
+  border-color: var(--accent-line);
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 
 button:disabled {
@@ -68,9 +89,16 @@ button:disabled {
   cursor: default;
 }
 
+/* The primary action of the composer: filled, so the accent reads as a button. */
 #send {
   border-color: var(--accent);
-  color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+#send:hover {
+  border-color: var(--accent);
+  filter: brightness(1.06);
 }
 
 /* ---------- chat: rail, conversation, composer ---------- */
@@ -107,9 +135,14 @@ button:disabled {
   border-radius: 6px;
 }
 
-.chat-row:hover,
-.chat-row.active {
+.chat-row:hover {
   background: var(--bg-input);
+}
+
+/* The open chat is the one highlighted row in the rail. */
+.chat-row.active {
+  background: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .chat-open {
@@ -252,7 +285,8 @@ button:disabled {
 }
 
 .chips button:hover {
-  border-color: var(--text-dim);
+  border-color: var(--accent-line);
+  color: var(--accent);
 }
 
 .turn {
@@ -264,6 +298,14 @@ button:disabled {
   background: var(--user-bg);
   border-left: 3px solid var(--user-line);
   border-radius: 8px;
+}
+
+.turn-inner strong strong {
+  display: inline;
+  font-size: inherit;
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--accent);
 }
 
 .turn.user + .turn {
@@ -286,6 +328,7 @@ button:disabled {
 .caret::after {
   content: "▍";
   margin-left: 1px;
+  color: var(--accent);
 }
 
 .composer {
@@ -298,7 +341,7 @@ button:disabled {
 }
 
 .composer:focus-within {
-  border-color: var(--text-dim);
+  border-color: var(--accent-line);
 }
 
 .composer textarea {
@@ -457,6 +500,12 @@ button:disabled {
   color: var(--bad);
 }
 
+/* A saved value flashes the accent border so the eye finds it. */
+.field input:focus,
+.field textarea:focus {
+  border-color: var(--accent-line);
+}
+
 /* ---------- markdown replies ---------- */
 .prose > :first-child {
   margin-top: 0;
@@ -501,11 +550,25 @@ button:disabled {
   padding-left: 1.3em;
 }
 
+.prose a {
+  color: var(--accent);
+}
+
+/* A failed reply carries the error tone, never the accent. */
+.prose.error {
+  color: var(--bad);
+}
+
 .prose blockquote {
   margin: 0.5em 0;
   padding-left: 10px;
-  border-left: 3px solid var(--line);
+  border-left: 3px solid var(--accent-line);
   color: var(--text-dim);
+}
+
+.prose hr {
+  border: 0;
+  border-top: 1px solid var(--line);
 }
 
 .prose img {
@@ -521,6 +584,10 @@ button:disabled {
   border: 1px solid var(--line);
   padding: 4px 8px;
   text-align: left;
+}
+
+.prose th {
+  background: var(--bg-raised);
 }
 
 /* ---------- narrow screens ---------- */
