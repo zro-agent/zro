@@ -3,7 +3,9 @@ mod api;
 use crate::backend::{chat::ChatManager, config::AppConfig};
 use axum::{
     Router,
-    response::Redirect,
+    http::{HeaderValue, header::CACHE_CONTROL},
+    middleware,
+    response::{IntoResponse, Redirect},
     routing::{get, patch, post},
 };
 use std::sync::Arc;
@@ -53,8 +55,19 @@ pub fn create_router(state: AppState) -> Router {
         )
         // Plain files: no build step, no bundler.
         .nest_service("/assets", ServeDir::new("src/web/page"))
+        // No bundler: a stale copy would hide a CSS or fragment change, so always revalidate.
+        .layer(middleware::map_response(no_cache))
         .layer(cors)
         .with_state(state)
+}
+
+/// Tells the browser to revalidate page and asset responses every load.
+async fn no_cache(response: axum::response::Response) -> axum::response::Response {
+    let mut response = response.into_response();
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response
 }
 
 #[cfg(test)]
@@ -62,6 +75,36 @@ mod tests {
     use super::*;
     use crate::backend::chat::ChatManager;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn assets_and_page_are_never_cached_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(crate::backend::store::Store::open(dir.path()).unwrap());
+        let app = create_router(AppState {
+            chat_manager: std::sync::Arc::new(ChatManager::new(store.clone()).unwrap()),
+            config: std::sync::Arc::new(tokio::sync::RwLock::new(
+                crate::backend::config::AppConfig::default(),
+            )),
+            store,
+        });
+        for path in ["/", "/assets/styles/app.css"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::get(path)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200, "{path}");
+            assert_eq!(
+                response.headers().get(CACHE_CONTROL).map(|v| v.to_str().unwrap()),
+                Some("no-cache"),
+                "{path}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn sessions_endpoint_lists_imported_sessions() {
