@@ -462,6 +462,15 @@ button:disabled {
   resize: vertical;
 }
 
+.field .hint {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.field .hint code {
+  color: var(--text);
+}
+
 .row {
   display: flex;
   align-items: center;

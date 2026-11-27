@@ -26,6 +26,8 @@ const zroApi = (() => {
     saveMainAgent: (body) => request("/api/agent", { method: "PUT", body: JSON.stringify(body) }),
     browse: (path) => request(`/api/workspace?path=${encodeURIComponent(path || "")}`),
     tools: () => request("/api/tools"),
+    extensions: () => request("/api/extensions"),
+    reloadExtensions: () => request("/api/extensions", { method: "POST" }),
     cancel: (id) =>
       request(`/api/chat/cancel?session_id=${encodeURIComponent(id)}`, { method: "POST" }),
   };

@@ -23,6 +23,9 @@ const zroSettings = (() => {
     const useButton = $("workspace-use");
     const entries = $("workspace-entries");
     const toolList = $("tool-list");
+    const pluginList = $("plugin-list");
+    const pluginCount = $("plugin-count");
+    const reloadButton = $("reload-extensions");
     const nameInput = $("agent-name");
     const descriptionInput = $("agent-description");
     const instructionsInput = $("agent-instructions");
@@ -102,6 +105,42 @@ const zroSettings = (() => {
       }
     }
 
+    async function loadPlugins(listing) {
+      const loaded = listing ?? (await api.extensions());
+      pluginCount.textContent = loaded.tools.length
+        ? `${loaded.tools.length} tools, ${loaded.plugins.length} plugins`
+        : "no plugin tools yet";
+      pluginList.replaceChildren();
+      for (const plugin of loaded.plugins) {
+        const item = document.createElement("li");
+        item.className = "tool-row";
+        const name = document.createElement("code");
+        name.textContent = plugin.name;
+        const detail = document.createElement("span");
+        detail.textContent = [
+          plugin.tools.length ? `tools: ${plugin.tools.join(", ")}` : "no tools",
+          plugin.hooks.length ? `hooks: ${plugin.hooks.join(", ")}` : "no hooks",
+        ].join(" · ");
+        item.append(name, detail);
+        pluginList.append(item);
+      }
+    }
+
+    reloadButton.addEventListener("click", async () => {
+      reloadButton.disabled = true;
+      try {
+        // Rebuilding an agent starts processes, so give it room before giving up.
+        const listing = await api.reloadExtensions();
+        await loadPlugins(listing);
+        await Promise.all([loadTools(), onSaved?.()]);
+        toast("Plugins reloaded");
+      } catch (error) {
+        toast(error.message, "error");
+      } finally {
+        reloadButton.disabled = false;
+      }
+    });
+
     saveProvider.addEventListener("click", async () => {
       const key = keyInput.value;
       const request = {
@@ -168,7 +207,7 @@ const zroSettings = (() => {
         try {
           await loadConfig();
           await loadAgent();
-          await Promise.all([browse(browsing), loadTools()]);
+          await Promise.all([browse(browsing), loadTools(), loadPlugins()]);
         } catch (error) {
           toast(error.message, "error");
         }

@@ -221,6 +221,25 @@ pub(super) async fn get_tools(State(state): State<AppState>) -> Json<Vec<ToolSco
     )
 }
 
+/// The plugins loaded right now, and the tool names they brought with them.
+pub(super) async fn get_extensions(
+    State(state): State<AppState>,
+) -> Json<crate::backend::extensions::PluginList> {
+    let extensions = state.chat_manager.extensions().await;
+    Json(crate::backend::extensions::PluginList::of(&extensions))
+}
+
+/// `/reload`: starts the plugin folders again and rebuilds every idle agent.
+/// History is untouched; a chat mid-turn keeps its agent until that turn ends.
+pub(super) async fn reload_extensions(
+    State(state): State<AppState>,
+) -> Json<crate::backend::extensions::PluginList> {
+    state.chat_manager.load_extensions().await;
+    let extensions = state.chat_manager.extensions().await;
+    tracing::info!(plugins = ?extensions.names(), "Extensions reloaded");
+    Json(crate::backend::extensions::PluginList::of(&extensions))
+}
+
 pub(super) async fn get_agent_settings(State(state): State<AppState>) -> Json<AgentSettings> {
     Json(state.config.read().await.main_agent.clone())
 }

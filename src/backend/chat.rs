@@ -1,4 +1,5 @@
 use crate::backend::agent::{Agent, AgentSettings, MainAgent, ToolCallRecord};
+use crate::backend::extensions::Extensions;
 use crate::backend::provider::ProviderConfig;
 use crate::backend::store::{Store, StoredSession};
 use crate::backend::workspace::Workspace;
@@ -63,11 +64,12 @@ impl ChatSession {
         store: Arc<Store>,
     ) -> Self {
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let agent = Box::new(MainAgent::new(
+        let agent = Box::new(MainAgent::with_extensions(
             provider.model(&model_name),
             &settings,
             workspace.as_ref(),
             cancel.clone(),
+            &Extensions::none(),
         ));
         Self {
             id,
@@ -88,8 +90,9 @@ impl ChatSession {
         &mut self,
         content: &str,
         model_name: Option<&str>,
+        extensions: &Extensions,
     ) -> Result<String> {
-        self.select_model(model_name);
+        self.select_model(model_name, extensions);
         // 120s so a hung provider fails instead of holding the session lock forever.
         let response =
             tokio::time::timeout(std::time::Duration::from_secs(120), self.complete(content))
@@ -106,11 +109,12 @@ impl ChatSession {
         &mut self,
         content: &str,
         model_name: Option<&str>,
+        extensions: &Extensions,
     ) -> Result<(
         WasmBoxedStream<'static, Result<String, String>>,
         std::sync::mpsc::Receiver<ToolCallRecord>,
     )> {
-        self.select_model(model_name);
+        self.select_model(model_name, extensions);
         self.cancel
             .store(false, std::sync::atomic::Ordering::Relaxed);
         let (calls, made) = std::sync::mpsc::channel();
@@ -166,18 +170,25 @@ impl ChatSession {
         history
     }
 
-    fn select_model(&mut self, model_name: Option<&str>) {
+    fn select_model(&mut self, model_name: Option<&str>, extensions: &Extensions) {
         if let Some(name) = model_name.filter(|name| !name.is_empty()) {
             if name != self.model_name {
-                self.agent = Box::new(MainAgent::new(
-                    self.provider.model(name),
-                    &self.settings,
-                    self.workspace.as_ref(),
-                    self.cancel.clone(),
-                ));
                 self.model_name = name.to_string();
+                self.rebuild(extensions);
             }
         }
+    }
+
+    /// Builds a fresh agent from the current model, settings, folder and plugins.
+    /// History lives in `messages`, so nothing is lost by rebuilding.
+    fn rebuild(&mut self, extensions: &Extensions) {
+        self.agent = Box::new(MainAgent::with_extensions(
+            self.provider.model(&self.model_name),
+            &self.settings,
+            self.workspace.as_ref(),
+            self.cancel.clone(),
+            extensions,
+        ));
     }
 
     async fn complete(&mut self, content: &str) -> Result<String> {
@@ -228,26 +239,17 @@ impl ChatSession {
         provider: &ProviderConfig,
         settings: &AgentSettings,
         workspace: Option<&Workspace>,
+        extensions: &Extensions,
     ) {
         self.workspace = workspace.cloned();
         self.provider = provider.clone();
         self.settings = settings.clone();
-        self.agent = Box::new(MainAgent::new(
-            self.provider.model(&self.model_name),
-            &self.settings,
-            self.workspace.as_ref(),
-            self.cancel.clone(),
-        ));
+        self.rebuild(extensions);
     }
 
-    fn set_workspace(&mut self, workspace: Option<Workspace>) {
+    fn set_workspace(&mut self, workspace: Option<Workspace>, extensions: &Extensions) {
         self.workspace = workspace;
-        self.agent = Box::new(MainAgent::new(
-            self.provider.model(&self.model_name),
-            &self.settings,
-            self.workspace.as_ref(),
-            self.cancel.clone(),
-        ));
+        self.rebuild(extensions);
     }
 
     fn save(&self) -> Result<()> {
@@ -268,6 +270,8 @@ pub struct ChatManager {
     store: Arc<Store>,
     /// The folder new chats start in, shared with the running agents on change.
     workspace: RwLock<Option<Workspace>>,
+    /// The plugins every agent is built with, swapped by `/reload`.
+    extensions: RwLock<Extensions>,
 }
 
 /// Ids reach SQL and URLs, so anything but one of our UUIDs is rejected up front.
@@ -281,7 +285,36 @@ impl ChatManager {
             sessions: RwLock::new(HashMap::new()),
             store,
             workspace: RwLock::new(None),
+            extensions: RwLock::new(Extensions::none()),
         })
+    }
+
+    /// Starts the plugins found in both extension folders.
+    pub async fn load_extensions(&self) {
+        let plugins = crate::backend::extensions::load_all().await;
+        self.set_extensions(plugins).await;
+    }
+
+    /// Swaps in new plugins and rebuilds every idle chat's agent. History stays put.
+    pub async fn set_extensions(&self, plugins: Vec<Arc<crate::backend::extensions::Extension>>) {
+        *self.extensions.write().await = Extensions::new(plugins);
+        self.rebuild_agents().await;
+    }
+
+    pub async fn extensions(&self) -> Extensions {
+        self.extensions.read().await.clone()
+    }
+
+    /// Rebuilds every idle agent from the current folder and plugin list.
+    pub async fn rebuild_agents(&self) {
+        let extensions = self.extensions.read().await.clone();
+        let sessions: Vec<_> = self.sessions.read().await.values().cloned().collect();
+        for session in sessions {
+            // A chat mid-turn keeps its agent until that turn ends.
+            if let Ok(mut session) = session.try_lock() {
+                session.rebuild(&extensions);
+            }
+        }
     }
 
     /// The shared folder, whenever a caller holds no other lock.
@@ -301,11 +334,12 @@ impl ChatManager {
     /// Switches every chat, open or new, to `workspace`; the next turn uses it.
     pub async fn set_default_workspace(&self, workspace: Option<&Workspace>) {
         *self.workspace.write().await = workspace.cloned();
+        let extensions = self.extensions.read().await.clone();
         let sessions: Vec<_> = self.sessions.read().await.values().cloned().collect();
         for session in sessions {
             // A chat in the middle of a turn picks the folder up on its next one.
             if let Ok(mut session) = session.try_lock() {
-                session.set_workspace(workspace.cloned());
+                session.set_workspace(workspace.cloned(), &extensions);
                 session.save().ok();
             }
         }
@@ -395,8 +429,14 @@ impl ChatManager {
         let session = self.session(session_id).await?;
         let mut session = session.lock().await;
         // Sessions loaded from disk start with placeholder provider config; refresh it every turn.
-        session.apply_settings(provider, settings, self.default_workspace().await.as_ref());
-        session.send_message(content, model_name).await
+        let extensions = self.extensions().await;
+        session.apply_settings(
+            provider,
+            settings,
+            self.default_workspace().await.as_ref(),
+            &extensions,
+        );
+        session.send_message(content, model_name, &extensions).await
     }
 
     /// Starts a streamed reply. The returned stream holds the session lock until it
@@ -412,8 +452,16 @@ impl ChatManager {
         let session = self.session(session_id).await?;
         let (deltas, calls, cancel) = {
             let mut locked = session.lock().await;
-            locked.apply_settings(provider, settings, self.default_workspace().await.as_ref());
-            let (deltas, calls) = locked.send_message_stream(content, model_name).await?;
+            let extensions = self.extensions().await;
+            locked.apply_settings(
+                provider,
+                settings,
+                self.default_workspace().await.as_ref(),
+                &extensions,
+            );
+            let (deltas, calls) = locked
+                .send_message_stream(content, model_name, &extensions)
+                .await?;
             (deltas, calls, locked.cancel.clone())
         };
         let content = content.to_string();
@@ -568,18 +616,21 @@ impl ChatManager {
         };
         let session = self.session(session_id).await?;
         let mut session = session.lock().await;
-        session.set_workspace(opened);
+        session.set_workspace(opened, &Extensions::none());
         session.save()
     }
 
     pub async fn apply_agent_settings(&self, provider: &ProviderConfig, settings: &AgentSettings) {
         let workspace = self.default_workspace().await;
+        let extensions = self.extensions().await;
         let sessions: Vec<_> = self.sessions.read().await.values().cloned().collect();
         for session in sessions {
-            session
-                .lock()
-                .await
-                .apply_settings(provider, settings, workspace.as_ref());
+            session.lock().await.apply_settings(
+                provider,
+                settings,
+                workspace.as_ref(),
+                &extensions,
+            );
         }
     }
 }
@@ -588,6 +639,7 @@ impl ChatManager {
 mod tests {
     use super::{AgentSettings, ChatManager, ChatSession, TOOL_ROLE};
     use crate::backend::provider::ProviderConfig;
+    use crate::backend::extensions::Extensions;
     use crate::backend::store::StoredSession;
 
     fn store() -> std::sync::Arc<super::Store> {
@@ -677,10 +729,10 @@ mod tests {
             store(),
         );
 
-        session.select_model(Some("chosen"));
+        session.select_model(Some("chosen"), &Extensions::none());
         assert_eq!(session.model_name, "chosen");
 
-        session.select_model(None);
+        session.select_model(None, &Extensions::none());
         assert_eq!(session.model_name, "chosen");
     }
 
@@ -706,7 +758,7 @@ mod tests {
             ..ProviderConfig::default()
         };
 
-        session.apply_settings(&provider, &settings, None);
+        session.apply_settings(&provider, &settings, None, &Extensions::none());
 
         assert_eq!(session.agent.metadata().name, "Rig");
         assert_eq!(session.settings, settings);

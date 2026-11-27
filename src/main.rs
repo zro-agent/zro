@@ -33,10 +33,12 @@ async fn main() -> Result<()> {
     }
 }
 
-fn build_app(store: Arc<Store>, workspace: Option<&Workspace>) -> Result<axum::Router> {
+async fn build_app(store: Arc<Store>, workspace: Option<&Workspace>) -> Result<axum::Router> {
     let data_dir = AppConfig::data_dir();
     let chat_manager =
         Arc::new(ChatManager::new(store.clone())?.with_workspace(workspace.cloned()));
+    // Plugins start with the server; a broken one is logged and skipped.
+    chat_manager.load_extensions().await;
     let mut config = AppConfig::load(&store)?;
     // The folder every agent works in lives in settings, so a restart keeps it.
     if let Some(path) = config.workspace.clone() {
@@ -219,7 +221,7 @@ async fn run_interactive() -> Result<()> {
         .as_deref()
         .and_then(|path| Workspace::open(path).ok());
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    let app = build_app(store, workspace.as_ref())?;
+    let app = build_app(store, workspace.as_ref()).await?;
     let server_info = Arc::new(RwLock::new(ServerInfo {
         url: format!("http://{}:{}", host, port),
         port,
@@ -325,7 +327,7 @@ async fn run_daemon() -> Result<()> {
         .as_deref()
         .and_then(|path| Workspace::open(path).ok());
 
-    serve(listener, build_app(store, workspace.as_ref())?).await?;
+    serve(listener, build_app(store, workspace.as_ref()).await?).await?;
 
     Ok(())
 }

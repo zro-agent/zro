@@ -7,7 +7,6 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::time::Duration;
 
-mod extension;
 
 /// Same limits pi uses, so a big file or log cannot flood the model.
 const MAX_OUTPUT_BYTES: usize = 50 * 1024;
@@ -30,12 +29,23 @@ pub struct ToolSpec {
 /// only asks the set for specs and tools, so a new source needs no change in `agent.rs`.
 pub struct ToolSet {
     workspace: Workspace,
+    /// Plugin tools ride along with the built-in four.
+    extensions: crate::backend::extensions::Extensions,
 }
 
 impl ToolSet {
+    /// Built-in tools only, for callers with no plugins (tests, tool listing).
     pub fn new(workspace: &Workspace) -> Self {
+        Self::new_with(workspace, &crate::backend::extensions::Extensions::none())
+    }
+
+    pub fn new_with(
+        workspace: &Workspace,
+        extensions: &crate::backend::extensions::Extensions,
+    ) -> Self {
         Self {
             workspace: workspace.clone(),
+            extensions: extensions.clone(),
         }
     }
 
@@ -64,24 +74,16 @@ impl ToolSet {
         ]
     }
 
-    /// Built-in tools plus every extension the user installed. Extension tools get no
-    /// schema, so they take free-form arguments the command substitutes.
+    /// The built-in four, then any tool a plugin declared.
     pub fn tools(&self) -> Vec<DynamicTool> {
         let mut tools: Vec<DynamicTool> = self
             .specs()
             .into_iter()
             .map(|spec| (spec.build)(self.workspace.clone()))
             .collect();
-        for extension in extension::load_all(&extensions_dir()) {
-            tools.push(extension.build(&self.workspace, Value::Null));
-        }
+        tools.extend(self.extensions.tools());
         tools
     }
-}
-
-/// Where extensions live; empty string means "none installed".
-fn extensions_dir() -> std::path::PathBuf {
-    crate::backend::config::AppConfig::data_dir().join("extensions")
 }
 
 fn tool(

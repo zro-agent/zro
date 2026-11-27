@@ -1,30 +1,168 @@
 use anyhow::{Result, anyhow};
 use async_stream::stream;
 use futures::{StreamExt, future::BoxFuture};
-use rig_agent::agent::{MultiTurnStreamItem, StreamingResult};
-use rig_agent::{Agent as RigAgent, AgentBuilder};
+use rig_agent::agent::{
+    MultiTurnStreamItem, StreamingResult,
+    hook::{AgentHook, DispatchAction, DispatchEvent, HookContext, OutcomeAction, OutcomeEvent},
+};
+use rig_agent::{
+    Agent as RigAgent, AgentBuilder,
+    tool::{ToolErrorKind, ToolOutput},
+};
 use rig_core::{
     DynModel,
     completion::Message,
+    effect::{Answered, EffectKind},
+    error::{ErrorKind, ErrorReport},
     message::ToolCall,
     operation::Completion,
     streaming::{Item, StreamEvent},
-    wasm_compat::WasmBoxedStream,
+    wasm_compat::{WasmBoxedStream, WasmCompatSend},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
     mpsc::Sender,
 };
 
-use crate::backend::workspace::Workspace;
+use crate::backend::{extensions::Extensions, workspace::Workspace};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentMetadata {
     pub id: String,
     pub name: String,
     pub description: String,
+}
+
+/// What a hook may answer about one tool call: let it run, refuse it, or run it
+/// with other arguments.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HookDecision {
+    Allow,
+    Block { reason: String },
+    Modify { args: Value },
+}
+
+/// One hook event, as the plugin layer sees it. The same struct covers both
+/// moments; `result` is set only after a tool has answered.
+#[derive(Debug, Clone)]
+pub struct HookEvent {
+    pub tool: String,
+    pub args: String,
+    pub result: Option<String>,
+}
+
+/// The hook Rig calls around every tool call. Built by the plugin layer and
+/// handed in as a closure, so this file never learns what a plugin is.
+pub struct ExtensionHook {
+    decide: Arc<dyn Fn(HookEvent) -> BoxFuture<'static, HookDecision> + Send + Sync>,
+}
+
+impl ExtensionHook {
+    pub fn new(
+        decide: Arc<dyn Fn(HookEvent) -> BoxFuture<'static, HookDecision> + Send + Sync>,
+    ) -> Self {
+        Self { decide }
+    }
+
+    /// Asks the plugins before a tool runs, the way Rig will.
+    #[cfg(test)]
+    pub async fn before(&self, tool: &str, args: String) -> HookDecision {
+        (self.decide)(HookEvent {
+            tool: tool.to_string(),
+            args,
+            result: None,
+        })
+        .await
+    }
+}
+
+impl AgentHook for ExtensionHook {
+    fn on_dispatch(
+        &self,
+        _context: &HookContext,
+        event: DispatchEvent<'_>,
+    ) -> impl Future<Output = DispatchAction> + WasmCompatSend {
+        // Only tool calls are a plugin's business; completions go straight through.
+        let call = tool_call(event.kind);
+        let decide = self.decide.clone();
+        async move {
+            let Some((name, args)) = call else {
+                return DispatchAction::Proceed;
+            };
+            match (decide)(HookEvent {
+                tool: name.clone(),
+                args: args.clone(),
+                result: None,
+            })
+            .await
+            {
+                HookDecision::Allow => DispatchAction::Proceed,
+                HookDecision::Block { reason } => DispatchAction::Deny(ErrorReport::new(
+                    ErrorKind::Tool(ToolErrorKind::PermissionDenied),
+                    reason,
+                )),
+                // A patch keeps the tool's name; only its arguments change.
+                HookDecision::Modify { args } => {
+                    DispatchAction::Patch(EffectKind::ToolCall { name, args: args.to_string() })
+                }
+            }
+        }
+    }
+
+    fn on_outcome(
+        &self,
+        _context: &HookContext,
+        event: OutcomeEvent<'_>,
+    ) -> impl Future<Output = OutcomeAction> + WasmCompatSend {
+        let call = tool_call(event.kind);
+        // Only a tool that actually answered can have its answer replaced.
+        let answered = match (event.outcome, call) {
+            (Ok(Answered::ToolResult { result }), Some((name, args))) => Some((
+                name,
+                args,
+                result
+                    .output()
+                    .as_content()
+                    .iter()
+                    .map(|part| part.to_text("[image]"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                result.clone(),
+            )),
+            _ => None,
+        };
+        let decide = self.decide.clone();
+        async move {
+            let Some((name, args, seen, original)) = answered else {
+                return OutcomeAction::Proceed;
+            };
+            match (decide)(HookEvent {
+                tool: name,
+                args,
+                result: Some(seen),
+            })
+            .await
+            {
+                HookDecision::Allow | HookDecision::Block { .. } => OutcomeAction::Proceed,
+                // `modify` after the fact replaces the text the model reads.
+                HookDecision::Modify { args } => OutcomeAction::Replace(Ok(Answered::ToolResult {
+                    result: original
+                        .with_output(ToolOutput::text(args["result"].as_str().unwrap_or_default())),
+                })),
+            }
+        }
+    }
+}
+
+/// The tool name and raw arguments of a tool-call effect, or `None`.
+fn tool_call(kind: &EffectKind) -> Option<(String, String)> {
+    match kind {
+        EffectKind::ToolCall { name, args } => Some((name.clone(), args.clone())),
+        _ => None,
+    }
 }
 
 /// One call the model asked for in a finished turn, recorded after the reply.
@@ -92,11 +230,13 @@ pub struct MainAgent {
 }
 
 impl MainAgent {
-    pub fn new(
+    /// Same agent, plus whatever the plugins offer: their tools and their hook.
+    pub fn with_extensions(
         model: impl Into<DynModel<Completion>>,
         settings: &AgentSettings,
         workspace: Option<&Workspace>,
         cancel: Arc<AtomicBool>,
+        extensions: &Extensions,
     ) -> Self {
         let model = model.into();
         let metadata = AgentMetadata {
@@ -107,9 +247,12 @@ impl MainAgent {
         let mut builder = AgentBuilder::new(model.clone())
             .additional_params(serde_json::json!({"stream": false}));
         if let Some(workspace) = workspace {
-            for tool in crate::backend::tools::ToolSet::new(workspace).tools() {
+            for tool in crate::backend::tools::ToolSet::new_with(workspace, extensions).tools() {
                 builder = builder.dynamic_tool(tool);
             }
+        }
+        if let Some(hook) = extensions.hook() {
+            builder = builder.add_hook(hook);
         }
         let runtime = builder
             .name(metadata.name.clone())
@@ -225,6 +368,7 @@ fn record(call: &ToolCall) -> ToolCallRecord {
 #[cfg(test)]
 mod tests {
     use super::{Agent, AgentSettings, MainAgent, validate_agent_settings};
+    use crate::backend::extensions::Extensions;
     use futures::StreamExt;
     use rig_agent::test_utils::{MockCompletionModel, MockStreamEvent};
     use rig_core::completion::Message;
@@ -248,11 +392,12 @@ mod tests {
             MockStreamEvent::text("answer"),
             MockStreamEvent::final_response(rig_core::completion::Usage::default()),
         ]]);
-        let agent = MainAgent::new(
+        let agent = MainAgent::with_extensions(
             model.clone(),
             &AgentSettings::default(),
             None,
             std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            &Extensions::none(),
         );
         let messages = [
             Message::user("old question"),
