@@ -11,8 +11,7 @@ const zroChat = (() => {
   async function create() {
     const { api, streamReply } = zroApi;
     const { render } = zroMarkdown;
-    const [fragment] = await zroFragments.load("chat");
-    const root = fragment.firstElementChild;
+    const root = await zroFragments.load("chat");
 
     const $ = (id) => root.querySelector(`#${id}`);
     const chatList = $("chat-list");

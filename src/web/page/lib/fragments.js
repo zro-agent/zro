@@ -1,4 +1,6 @@
-// Fetches the HTML fragments in fragments/ and parses them into detached nodes.
+// Fetches the HTML fragments in fragments/ and parses each into the element it starts with.
+// Returning the element rather than the DocumentFragment keeps callers off NodeList
+// iteration, which some engines do not expose on a template's content.
 const zroFragments = (() => {
   const cache = new Map();
 
@@ -14,7 +16,9 @@ const zroFragments = (() => {
     }
     const template = document.createElement("template");
     template.innerHTML = (await cache.get(name)).trim();
-    return template.content;
+    const element = template.content.firstElementChild;
+    if (!element) throw new Error(`${name}.html holds no element`);
+    return element;
   }
 
   return { load };

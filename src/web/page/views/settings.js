@@ -4,13 +4,12 @@ const zroSettings = (() => {
 
   async function create({ onSaved } = {}) {
     const { api } = zroApi;
-    const [shell] = await zroFragments.load("settings");
-    const root = shell.firstElementChild;
+    const root = await zroFragments.load("settings");
 
     const body = root.querySelector("#settings-body");
     const toastBox = root.querySelector("#settings-toast");
     const sections = await Promise.all(SECTIONS.map((name) => zroFragments.load(name)));
-    for (const [fragment] of sections) body.append(fragment.firstElementChild);
+    body.append(...sections);
 
     const $ = (id) => root.querySelector(`#${id}`);
     const urlInput = $("provider-url");
