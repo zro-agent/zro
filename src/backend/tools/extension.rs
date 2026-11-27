@@ -12,7 +12,7 @@ use std::time::Duration;
 /// Longest an extension tool may run before it is killed.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// One folder under `~/.zro-rig/extensions/`.
+/// One folder under `~/.zrocore/extensions/`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolExtension {
     pub name: String,

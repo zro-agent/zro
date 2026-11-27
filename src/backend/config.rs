@@ -55,7 +55,7 @@ impl AppConfig {
 
     pub fn data_dir() -> PathBuf {
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-        PathBuf::from(home).join(".zro-rig")
+        PathBuf::from(home).join(".zrocore")
     }
 
     const STORE_KEY: &'static str = "config";
