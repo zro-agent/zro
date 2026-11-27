@@ -1,4 +1,4 @@
-use crate::backend::tools::{cap_head, failure, shell};
+use super::{cap_head, failure, shell};
 use crate::backend::workspace::Workspace;
 use anyhow::{Context, Result};
 use rig_agent::tool::{DynamicTool, ToolOutput};

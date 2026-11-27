@@ -16,7 +16,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use super::workspace::Workspace;
+use crate::backend::workspace::Workspace;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentMetadata {
@@ -93,8 +93,7 @@ impl MainAgent {
         let mut builder = AgentBuilder::new(model.clone())
             .additional_params(serde_json::json!({"stream": false}));
         if let Some(workspace) = workspace {
-            for tool in crate::backend::tools::ToolSet::new(workspace).tools() {
-                builder = builder.dynamic_tool(tool);
+            for tool in crate::backend::tools::ToolSet::new(workspace).tools() {                builder = builder.dynamic_tool(tool);
             }
         }
         let runtime = builder

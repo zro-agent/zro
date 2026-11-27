@@ -1,0 +1,141 @@
+# Core Requirements — the harness
+
+The agent loop, the four built-in tools, and the one door extensions knock on.
+Everything about plugin processes, protocols and hooks lives in `extensions.md`.
+If a change needs edits on both sides of that door, change the contract here first.
+
+## 1. Shape
+
+- Rust, using `rig-core` / `rig-agent`.
+- Minimal: no MCP (`rmcp`), no plugin framework, no extra abstractions.
+- Deletion and simplification are always allowed; additions need a reason.
+
+### Module layout
+
+The core owns everything except plugin process handling, which lives inside
+`tools/extension.rs`.
+
+```text
+src/
+  main.rs              entry: interactive menu or --daemon server
+  menu.rs              terminal menu for the running server
+  backend/
+    mod.rs
+    config.rs          provider + workspace + agent settings
+    store.rs           sqlite sessions and messages
+    provider.rs        model construction (DynModel)
+    workspace.rs       the one folder agents work in
+    chat.rs            ChatManager / ChatSession, history, cancel
+    agent/
+      mod.rs           MainAgent: AgentBuilder + AgentRunner
+    tools/
+      mod.rs           ToolSet: read, write, edit, bash
+      extension.rs     extension seam (see extensions.md)
+  web/
+    mod.rs  api.rs     axum routes
+    page/              browser UI
+```
+
+```mermaid
+flowchart TD
+    U[User] --> W[web UI] --> API[web/api.rs]
+    U --> M[menu.rs]
+    API --> CM[chat.rs ChatManager]
+    CM --> ST[(store.rs sqlite)]
+    CM --> AG[agent/MainAgent]
+    AG -->|AgentBuilder| T[tools/ToolSet]
+    T --> B[read · write · edit · bash]
+    T --> X[tools/extension.rs]
+    AG -->|AgentRunner| P[provider.rs model]
+```
+
+## 2. LLM loop
+
+- Built with `AgentBuilder`; run with `AgentRunner` / `agent.prompt(..)`.
+- Conversation state lives in the host (the store), not in the Rig agent.
+  Each turn sends the whole history, so swapping the agent or model never loses
+  context.
+- Streaming text reaches the UI as it arrives.
+- A run can be cancelled mid-flight; cancelling drops the stream.
+- `max_turns` caps tool-calling loops (currently 64).
+
+## 3. Built-in tools
+
+Exactly four, all bound to one workspace folder:
+
+| Tool | Job |
+|---|---|
+| `read` | Read a file, or one window of it |
+| `write` | Write a whole file |
+| `edit` | Replace one exact snippet |
+| `bash` | Run one shell command inside the workspace |
+
+Rules:
+
+- Output is capped (`50 KB`, `2000` lines) so a big file cannot flood the model.
+- `bash` has a timeout (`120s`) and is killed on drop.
+- Tools run only inside the workspace root.
+- The tool list reaches `AgentBuilder` through one seam (`ToolSet::tools()`),
+  so a new tool source needs no change in `agent.rs`.
+
+## 4. The extension seam (host side only)
+
+The core promises extension plugins exactly three things:
+
+```mermaid
+flowchart LR
+    subgraph Core
+      AB[AgentBuilder]
+      HK[AgentHook on HookStack]
+      RL["/reload"]
+    end
+    subgraph "extensions.rs"
+      SL[tool slot] 
+      HS[hook slot]
+      LC[lifecycle]
+    end
+    AB -.-> SL
+    HK -.-> HS
+    RL -.-> LC
+    SL --> PL[plugin process]
+    HS --> PL
+    LC --> PL
+```
+
+1. **A tool slot.** Each plugin tool becomes a `DynamicTool` registered on
+   `AgentBuilder` alongside the built-in four. Built-ins cannot be shadowed.
+2. **A hook slot.** One `AgentHook` is installed on the agent. Plugins must not
+   need a second registration path.
+3. **A lifecycle.** The host scans plugin folders at startup and on `/reload`,
+   and rebuilds the agent while keeping message history.
+
+The core does **not** know:
+
+- which language a plugin is written in,
+- how messages are framed on the wire,
+- what a plugin's `init` reply contains,
+- what `allow` / `block` / `modify` mean beyond calling the hook.
+
+Those are defined in `extensions.md`.
+
+## 5. Robustness at the seam
+
+- A broken plugin is skipped and logged, never fatal.
+- Every child-process call is bounded by a timeout.
+- Child `stderr` goes to host logs, never to the model as tool output.
+- A plugin that dies mid-run yields a tool error, not a crashed harness.
+
+## 6. Interfaces the host must expose
+
+| Need | Where |
+|---|---|
+| Rebuild agent, keep history | `/reload` (REPL command or HTTP route) |
+| Run a turn | chat session |
+| Cancel a turn | cancel flag checked between fragments |
+| Settings (provider, model, workspace, agent) | config store |
+
+## 7. Out of scope
+
+- Plugin packaging, registries, versioning.
+- Hot-reloading a single plugin without a full `/reload`.
+- Network plugins, remote plugins, sandboxing beyond the workspace folder.

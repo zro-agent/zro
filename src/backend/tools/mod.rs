@@ -1,5 +1,4 @@
 use crate::backend::workspace::Workspace;
-use anyhow::Result;
 use rig_agent::tool::{DynamicTool, ToolErrorKind, ToolExecutionError, ToolOutput};
 use rig_core::completion::message::ToolName;
 use rig_core::wasm_compat::WasmBoxedFuture;
@@ -7,6 +6,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::time::Duration;
+
+mod extension;
 
 /// Same limits pi uses, so a big file or log cannot flood the model.
 const MAX_OUTPUT_BYTES: usize = 50 * 1024;
@@ -71,7 +72,7 @@ impl ToolSet {
             .into_iter()
             .map(|spec| (spec.build)(self.workspace.clone()))
             .collect();
-        for extension in crate::backend::extension::load_all(&extensions_dir()) {
+        for extension in extension::load_all(&extensions_dir()) {
             tools.push(extension.build(&self.workspace, Value::Null));
         }
         tools
