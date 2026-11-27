@@ -3,30 +3,33 @@
 :root {
   color-scheme: dark;
 
-  /* Warm paper: brown-black surfaces, faded ink, amber terminal glow. */
-  --bg: #14110f;
-  --bg-raised: #1c1814;
-  --bg-input: #252019;
-  --line: #3b3128;
+  /* Midnight circuit: violet-black surfaces, neon rules. */
+  --bg: #0d0a1a;
+  --bg-raised: #151130;
+  --bg-input: #1d1740;
+  --line: #2f2668;
 
-  /* Text: aged parchment, not white. */
-  --text: #eadfc9;
-  --text-dim: #a2927a;
+  /* Text: cold white, faded lavender. */
+  --text: #e8e6ff;
+  --text-dim: #9a93c9;
 
-  /* One accent for every interactive or highlighted element. */
-  --accent: #e8a33d;
-  --accent-soft: rgba(232, 163, 61, 0.14);
-  --accent-line: rgba(232, 163, 61, 0.45);
-  --accent-fg: #14110f;
+  /* Neon pair: magenta is the accent, cyan is the second voice. */
+  --accent: #ff2d95;
+  --accent-soft: rgba(255, 45, 149, 0.14);
+  --accent-line: rgba(255, 45, 149, 0.5);
+  --accent-glow: rgba(255, 45, 149, 0.15);
+  --cyan: #00f0ff;
+  --cyan-soft: rgba(0, 240, 255, 0.12);
+  --cyan-fg: #04121a;
 
-  /* The user's turn: old green console, the one non-accent highlight. */
-  --user-bg: #1f2a26;
-  --user-line: #4b6b53;
+  /* The user's turn: terminal teal, the one cool block. */
+  --user-bg: #10283a;
+  --user-line: #00f0ff;
 
-  /* Status: one tone, used for failed replies and error toasts. */
-  --bad: #d9644a;
+  /* Status. */
+  --bad: #ff5c4d;
 
-  --focus: var(--accent-line);
+  --focus: var(--cyan);
 
   /* Typography: a book serif to read, one mono voice for chrome. */
   --font-body: Georgia, "Iowan Old Style", "Times New Roman", serif;
@@ -114,16 +117,17 @@ button:disabled {
   cursor: default;
 }
 
-/* The primary action of the composer: filled, so the accent reads as a button. */
+/* The primary action: a lit cyan key, so sending reads as power, not decoration. */
 #send {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--accent-fg);
+  border-color: var(--cyan);
+  background: var(--cyan);
+  color: var(--cyan-fg);
+  box-shadow: 0 0 12px var(--cyan-soft);
 }
 
 #send:hover {
-  border-color: var(--accent);
-  filter: brightness(1.06);
+  border-color: var(--cyan);
+  box-shadow: 0 0 16px var(--accent-glow);
 }
 
 /* ---------- chat: rail, conversation, composer ---------- */
@@ -167,7 +171,7 @@ button:disabled {
 /* The open chat is the one highlighted row in the rail. */
 .chat-row.active {
   background: var(--accent-soft);
-  box-shadow: inset 2px 0 0 var(--accent);
+  box-shadow: inset 2px 0 0 var(--accent), 0 0 10px var(--accent-glow);
 }
 
 .chat-open {
@@ -325,6 +329,7 @@ button:disabled {
   background: var(--user-bg);
   border-left: 3px solid var(--user-line);
   border-radius: 8px;
+  box-shadow: -3px 0 10px var(--cyan-soft);
 }
 
 .turn-inner strong strong {
@@ -356,6 +361,7 @@ button:disabled {
   content: "▍";
   margin-left: 1px;
   color: var(--accent);
+  text-shadow: 0 0 8px var(--accent);
 }
 
 .composer {
@@ -368,7 +374,8 @@ button:disabled {
 }
 
 .composer:focus-within {
-  border-color: var(--accent-line);
+  border-color: var(--cyan);
+  box-shadow: 0 0 12px var(--cyan-soft);
 }
 
 .composer textarea {
@@ -583,7 +590,15 @@ button:disabled {
 }
 
 .prose a {
+  color: var(--cyan);
+  text-decoration-color: var(--accent-line);
+}
+
+.prose h1,
+.prose h2,
+.prose h3 {
   color: var(--accent);
+  letter-spacing: 0.02em;
 }
 
 /* A failed reply carries the error tone, never the accent. */
