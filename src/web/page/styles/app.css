@@ -339,15 +339,13 @@ button:disabled {
   color: var(--accent);
 }
 
-/* A tool call: present in the transcript, quieter than either voice. */
+/* A tool call: the top line of the bubble it produced, quieter than the answer. */
 .turn-note {
   display: flex;
   gap: 8px;
-  width: 100%;
-  max-width: 720px;
-  margin: 0 auto;
-  padding: 2px 2px 2px 10px;
-  border-left: 1px solid var(--line);
+  padding: 2px 0 4px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--line);
   font-size: 12px;
   color: var(--text-dim);
 }

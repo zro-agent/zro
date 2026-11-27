@@ -92,13 +92,13 @@ const zroChat = (() => {
       body.className = "prose";
       inner.append(label("zro"), body);
       article.append(inner);
-      return { article, body };
+      return { article, inner, body };
     }
 
-    // A tool call is a footnote, not an answer: one dim line, no bubble.
+    // A tool call is a footnote, not an answer: one dim line above the bubble.
     function toolNote(content) {
       const [name, ...rest] = content.split(" ");
-      const note = document.createElement("article");
+      const note = document.createElement("div");
       note.className = "turn-note";
       const tool = document.createElement("code");
       tool.textContent = name;
@@ -108,17 +108,18 @@ const zroChat = (() => {
       return note;
     }
 
-    function turnElement(role, content) {
-      if (role === "tool") return toolNote(content);
+    // The call sits at the top of the bubble it produced, like a header line.
+    function turnElement(role, content, notes = []) {
       const article = document.createElement("article");
       article.className = role === "user" ? "turn user" : "turn";
       const inner = document.createElement("div");
       inner.className = "turn-inner";
+      inner.append(...notes.map(toolNote), label(role === "user" ? "You" : "zro"));
       const body = document.createElement("div");
       body.className = "prose";
       if (role === "user" || content.startsWith("Error: ")) body.textContent = content;
       else body.innerHTML = render(content);
-      inner.append(label(role === "user" ? "You" : "zro"), body);
+      inner.append(body);
       article.append(inner);
       return article;
     }
@@ -135,9 +136,23 @@ const zroChat = (() => {
       if (force || nearBottom()) transcript.scrollTop = transcript.scrollHeight;
     }
 
+    // Tool rows belong to the answer that follows them, so they travel with it.
+    function renderThread(messages) {
+      const parts = [];
+      let notes = [];
+      for (const message of messages) {
+        if (message.role === "tool") {
+          notes.push(message.content);
+          continue;
+        }
+        parts.push(turnElement(message.role, message.content, notes));
+        notes = [];
+      }
+      return parts;
+    }
+
     function renderMessages(messages) {
-      turns.replaceChildren();
-      for (const message of messages) turns.append(turnElement(message.role, message.content));
+      turns.replaceChildren(...renderThread(messages));
       $("empty-state").hidden = messages.length > 0;
       scrollDown(true);
     }
@@ -154,7 +169,7 @@ const zroChat = (() => {
       remember(id);
       if (draft?.sessionId === id) {
         turns.replaceChildren();
-        for (const message of draft.prior) turns.append(turnElement(message.role, message.content));
+        turns.append(...renderThread(draft.prior));
         turns.append(draft.reply);
         $("empty-state").hidden = true;
       } else {
@@ -213,7 +228,7 @@ const zroChat = (() => {
       scrollDown(true);
 
       streaming = { sessionId: target };
-      draft = { sessionId: target, prior, reply: reply.article, text: "" };
+      draft = { sessionId: target, prior, reply: reply.article, inner: reply.inner, body: reply.body, text: "" };
       setBusy(true);
 
       try {
@@ -225,9 +240,9 @@ const zroChat = (() => {
             break;
           }
           if (event.type === "tool") {
-            // Announce the call where it happened, above the answer being written.
+            // The call lands at the top of the bubble that is being written.
             const call = JSON.parse(event.data);
-            turns.insertBefore(toolNote(`${call.name} ${call.args}`), reply.article);
+            reply.inner.insertBefore(toolNote(`${call.name} ${call.args}`), reply.body);
             scrollDown();
             continue;
           }
