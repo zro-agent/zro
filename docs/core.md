@@ -13,7 +13,7 @@ If a change needs edits on both sides of that door, change the contract here fir
 ### Module layout
 
 The core owns everything except plugin process handling, which lives inside
-`tools/extension.rs`.
+`extensions.rs`.
 
 ```text
 src/
@@ -30,7 +30,7 @@ src/
       mod.rs           MainAgent: AgentBuilder + AgentRunner
     tools/
       mod.rs           ToolSet: read, write, edit, bash
-      extension.rs     extension seam (see extensions.md)
+    extensions.rs      plugin processes, plugin tools, the hook (see extensions.md)
   web/
     mod.rs  api.rs     axum routes
     page/              browser UI
@@ -45,7 +45,8 @@ flowchart TD
     CM --> AG[agent/MainAgent]
     AG -->|AgentBuilder| T[tools/ToolSet]
     T --> B[read · write · edit · bash]
-    T --> X[tools/extension.rs]
+    T --> X[extensions.rs plugin tools]
+    AG -->|add_hook| H[extensions.rs ExtensionHook]
     AG -->|AgentRunner| P[provider.rs model]
 ```
 
@@ -112,17 +113,19 @@ flowchart LR
 ```
 
 1. **A tool slot.** Each plugin tool becomes a `DynamicTool` registered on
-   `AgentBuilder` alongside the built-in four. Built-ins cannot be shadowed.
-   Today the slot is the seam in `tools/mod.rs` that appends extension tools to
-   the built-in list; `agent/mod.rs` only asks `ToolSet::tools()`.
-2. **A hook slot.** One `AgentHook` is installed on the agent. Plugins must not
-   need a second registration path.
-3. **A lifecycle.** The host scans plugin folders at startup and on `/reload`,
-   and rebuilds the agent while keeping message history. Today only the HTTP
-   route and startup folder scan exist; the REPL command does not.
-
-The seam is one-sided right now: the slot exists, the plugin side of it is still
-the old shell-command form described in `extensions.md`.
+   `AgentBuilder` alongside the built-in four. Built-ins cannot be shadowed:
+   plugin tools are appended after them. `ToolSet::tools()` concatenates the two
+   sources, so `agent/mod.rs` still only asks for `tools()`.
+2. **A hook slot.** Exactly one `ExtensionHook` is installed with
+   `AgentBuilder::add_hook`, and only when a plugin subscribed to something.
+   `agent/mod.rs` sees `HookEvent` in and `HookDecision` out; it never sees a
+   process.
+3. **A lifecycle.** Folders are scanned at startup and on reload.
+   `ChatManager::load_extensions` starts them, `set_extensions` swaps the set and
+   rebuilds every idle agent. History lives in `messages`, so nothing is lost.
+   An agent mid-turn keeps its old plugin set until that turn ends.
+   The trigger is `POST /api/extensions` (Settings → *Reload plugins*); there is
+   no terminal command, since the app has no terminal chat.
 
 The core does **not** know:
 

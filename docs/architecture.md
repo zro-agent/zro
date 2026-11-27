@@ -31,11 +31,11 @@ flowchart TB
             CS["chat.rs<br/>ChatSession"]
             AG["agent/mod.rs<br/>MainAgent"]
             TS["tools/mod.rs<br/>ToolSet"]
-            EXT["tools/extension.rs<br/>shell-command tools"]
+            EXT["extensions.rs<br/>plugin processes · tools · hook"]
         end
 
         MODEL["provider.rs<br/>OpenAI-compatible API"]
-        CHILD["child process<br/>bash · plugin commands"]
+        CHILD["child processes<br/>bash · plugins"]
     end
 
     MAIN --> MENU
@@ -206,7 +206,7 @@ flowchart TD
     TS --> B2[write]
     TS --> B3[edit]
     TS --> B4[bash]
-    TS -->|extension tools| X[tools/extension.rs]
+    TS -->|plugin tools| X[extensions.rs]
 
     B1 --> R[Workspace::resolve]
     B2 --> R
@@ -239,6 +239,8 @@ flowchart TD
 | `/api/agent` | GET · PUT | agent settings | `AppConfig.main_agent` |
 | `/api/workspace` | GET | `list_workspace` | `Workspace` |
 | `/api/tools` | GET | `get_tools` | `ToolSet::specs` |
+| `/api/extensions` | GET | `get_extensions` | loaded plugins + tool names |
+| `/api/extensions` | POST | `reload_extensions` | reload plugins, rebuild idle agents |
 | `/api/models` | GET · POST | saved / fetched models | provider |
 
 The page is `index.html`, three scripts, one stylesheet, and HTML fragments fetched
@@ -288,9 +290,7 @@ requirements these answer to.
 
 | Gap | Where it lands |
 |---|---|
-| JSONL plugin protocol (`init` / `event` / `tool`) | new `extensions.rs` |
-| Hook slot (`before_tool_call`, `after_tool_result`) | `agent/mod.rs` + `HookStack` |
-| Scan `./.zrocore/extensions` as well as `~` | `extensions.rs` scanner |
-| `/reload` REPL command | `main.rs` |
-| `plugin.py` / `plugin.ts` examples | `examples/` |
-| Real `ToolUse` / `ToolResult` replay | `chat.rs` history |
+| Real `ToolUse` / `ToolResult` replay (calls are replayed as text today) | `chat.rs` history |
+| A plugin timing out mid-call is not retried until reload | `extensions.rs` |
+| No `bun` on this machine, so `plugin.ts` folders are skipped here | install bun |
+| Plugin code is not sandboxed beyond the timeout | `extensions.rs` |

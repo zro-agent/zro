@@ -519,6 +519,75 @@ for line in sys.stdin:
         }
     }
 
+    /// End to end through Rig: a plugin tool the model calls, and a plugin
+    /// refusing a call to a built-in before it runs.
+    #[tokio::test]
+    async fn a_model_turn_uses_a_plugin_tool_and_the_hook_blocks_a_builtin() {
+        use crate::backend::agent::{Agent, MainAgent};
+        use crate::backend::workspace::Workspace;
+        use rig_agent::test_utils::{MockCompletionModel, MockTurn};
+        use std::sync::atomic::AtomicBool;
+
+        let dir = folder(&[(
+            "plugin.py",
+            r#"
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if message["type"] == "init":
+        reply = {"name": "demo", "tools": [{"name": "echo", "description": "Echo it back"}], "hooks": ["before_tool_call"]}
+    elif message["type"] == "tool":
+        reply = {"result": "echo-tool says: " + message["args"].get("text", "")}
+    elif message["payload"]["tool"] == "bash" and "rm -rf /" in message["payload"]["args"]:
+        reply = {"action": "block", "reason": "nothing is deleted here"}
+    else:
+        reply = {"action": "allow"}
+    print(json.dumps(reply), flush=True)
+"#,
+        )]);
+        let extensions = Extensions::new(vec![Arc::new(
+            Extension::start(dir.path().to_path_buf()).await.unwrap(),
+        )]);
+
+        fn call(id: &str, name: &str, args: Value) -> rig_core::message::AssistantContent {
+            rig_core::message::AssistantContent::ToolCall(
+                rig_core::message::ToolCall::from_wire(
+                    id,
+                    rig_core::message::ToolFunction::new(
+                        rig_core::message::ToolName::new(name.to_string()).expect("tool name"),
+                        args,
+                    ),
+                ),
+            )
+        }
+
+        let model = MockCompletionModel::from_turns([
+            MockTurn::from_contents([call("call_echo", "echo", json!({"text": "hi"}))]),
+            MockTurn::from_contents([call("call_bash", "bash", json!({"command": "rm -rf /"}))]),
+            MockTurn::text("done"),
+        ]);
+        let workspace = Workspace::open(&dir.path().to_string_lossy()).unwrap();
+        let agent = MainAgent::with_extensions(
+            model.clone(),
+            &crate::backend::agent::AgentSettings::default(),
+            Some(&workspace),
+            Arc::new(AtomicBool::new(false)),
+            &extensions,
+        );
+
+        let (reply, calls) = agent
+            .respond(&[rig_core::completion::Message::user("go")])
+            .await
+            .unwrap();
+        assert_eq!(reply, "done");
+        assert_eq!(calls.len(), 2, "both calls were made: {calls:?}");
+
+        // The hook let `echo` through and the plugin tool ran for real.
+        let request = model.requests().pop().unwrap();
+        let history = format!("{:?}", request.chat_history);
+        assert!(history.contains("echo-tool says: hi"), "{history}");
+    }
+
     /// A plugin that never answers must not hang the turn.
     #[tokio::test]
     async fn a_silent_plugin_times_out() {

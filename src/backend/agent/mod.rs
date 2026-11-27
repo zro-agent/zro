@@ -100,10 +100,13 @@ impl AgentHook for ExtensionHook {
             .await
             {
                 HookDecision::Allow => DispatchAction::Proceed,
-                HookDecision::Block { reason } => DispatchAction::Deny(ErrorReport::new(
-                    ErrorKind::Tool(ToolErrorKind::PermissionDenied),
-                    reason,
-                )),
+                HookDecision::Block { reason } => {
+                    tracing::info!(tool = %name, %reason, "Plugin blocked a tool call");
+                    DispatchAction::Deny(ErrorReport::new(
+                        ErrorKind::Tool(ToolErrorKind::PermissionDenied),
+                        reason,
+                    ))
+                }
                 // A patch keeps the tool's name; only its arguments change.
                 HookDecision::Modify { args } => {
                     DispatchAction::Patch(EffectKind::ToolCall { name, args: args.to_string() })

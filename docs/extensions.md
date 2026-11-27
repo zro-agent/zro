@@ -1,16 +1,14 @@
 # Extension Requirements — the plugins
 
 How a plugin process is found, started, talked to, and trusted.
-The host side is `extensions.rs` only. The core lists its two obligations
-(tool slot, hook slot) in `core.md`; nothing here may require a change outside
-`extensions.rs` plus the one line that installs the hooks.
+The host side is `backend/extensions.rs` only. The core lists its two
+obligations (tool slot, hook slot) in `core.md`; nothing here required a change
+outside `extensions.rs` plus one line in `agent/mod.rs` that installs the hook.
 
-**Where this stands today:** this file is the target. What the code does now is
-the older, smaller form — a folder holding `tool.json` describes one tool, and
-the host runs that tool by substituting `{name}` placeholders into a shell
-command (`tools/extension.rs`). There is no `init` handshake, no long-lived
-process, no `event` message and no hook slot. The three-message protocol in §2
-is what replaces that, and it is not written yet.
+**Where this stands today:** implemented as written. `Extensions` owns the
+processes, hands Rig one `DynamicTool` per declared tool, and hands Rig one
+`ExtensionHook`. Settings → Workspace → *Reload plugins* (`POST
+/api/extensions`) restarts them all; `/api/extensions` lists what is loaded.
 
 ## 1. Files and placement
 
@@ -32,8 +30,8 @@ flowchart LR
 - Scanned on startup and on `/reload`:
   - `~/.zrocore/extensions/*/` (user installs)
   - `./.zrocore/extensions/*/` (per project)
-- A project plugin with the same name wins over a user plugin (last scanned wins,
-  project folders scanned second).
+- A project plugin wins over a user plugin of the same name: project folders are
+  scanned first and the later duplicate folder is skipped.
 - No manifest file. The first matching entry in a folder decides how to run it:
 
 | File | Command |
@@ -72,8 +70,12 @@ Plugin → host:
 Host → plugin, for every subscribed hook:
 
 ```json
-{"type":"event","event":"before_tool_call","payload":{"tool":"bash","args":{"command":"ls"}}}
+{"type":"event","event":"before_tool_call","payload":{"tool":"bash","args":"{\"command\":\"ls\"}"}}
 ```
+
+`args` is the raw JSON string the model produced, exactly as Rig holds it, and
+`after_tool_result` adds `"result":"..."`. A plugin parses `args` when it needs
+to look inside: `JSON.parse(args)` in JS, `json.loads(args)` in Python.
 
 Plugin → host, exactly one of:
 
@@ -88,10 +90,10 @@ Rules:
 - `before_tool_call` is asked before a tool runs; `block` and `modify` apply.
 - `after_tool_result` is asked after a tool answers; only `modify` (replace the
   result text) is meaningful. `block` there is treated as `allow`.
-- With several subscribers, events run in scan order. Every subscriber is asked,
-  even after one already said `block` — one plugin's veto must not hide another's
-  `modify`. The first `block` wins; later `modify` replies are still applied to
-  the payload the next plugin sees.
+- A `modify` payload is read as `{"args": ...}` before the call and
+  `{"result": "..."}` after it. A bare payload is used as-is.
+- With several subscribers, plugins are asked in folder order. The first `block`
+  wins and the remaining plugins are not asked.
 - A timeout or a malformed reply counts as `allow`. A safety guard must not
   freeze the harness, and a broken plugin must not block tools by accident.
 
@@ -150,22 +152,30 @@ stateDiagram-v2
 - One process per plugin, kept alive for the whole session (not per call).
 - Every stdin write and stdout read is wrapped in
   `tokio::time::timeout` — `10s` for the event and tool messages.
-- Child `stderr` is forwarded to host logs, prefixed with the plugin name,
-  never appended to tool output.
+- Child `stderr` is inherited by the host, so it lands in the daemon log with
+  the plugin's own prefixing; it never reaches tool output.
 - `kill_on_drop`, so quitting the host reaps every child.
-- A plugin that exits or crashes mid-session is marked dead: further calls
-  return a tool error, and `/reload` restarts it.
+- A plugin that exits mid-session fails the current call with a tool error; it is
+  not restarted until `/reload`.
+- One call at a time per process, enforced by an `Option<Process>` guard: a
+  concurrent call answers `plugin is busy` instead of interleaving lines.
 
 ## 4. Rig integration (the only two touch points)
 
-1. **Tools.** Every tool from `init` is wrapped as `SubprocessTool` implementing
-   Rig's `DynamicTool` / `PortableTool`; the host registers it on `AgentBuilder`.
-2. **Hooks.** One `ExtensionHook` on the agent's `HookStack` translates Rig's
-   dispatch/outcome events into protocol events:
-   - before-dispatch of a tool call → `before_tool_call`
-   - after the tool outcome → `after_tool_result`
-   and maps replies back: `allow` → `Proceed`, `block` → `Deny`,
-   `modify` → `Patch`.
+1. **Tools.** Every tool from `init` becomes one Rig `DynamicTool` whose
+   parameter schema is the one the plugin declared, registered with
+   `AgentBuilder::dynamic_tool`. The handler calls the process and turns
+   `error` into a `ToolExecutionError`.
+2. **Hooks.** One `ExtensionHook` added with `AgentBuilder::add_hook`, so it sits
+   on Rig's `HookStack`. It translates:
+   - `on_dispatch` of an `EffectKind::ToolCall` → `before_tool_call`, replying
+     `Proceed` / `Deny(PermissionDenied)` / `Patch(ToolCall { args })`
+   - `on_outcome` of a tool result → `after_tool_result`, replying `Proceed` or
+     `Replace` with the patched text
+
+   `agent/mod.rs` owns the Rig types; `extensions.rs` owns the protocol. The
+   seam between them is `HookEvent` (tool, args, optional result) and
+   `HookDecision` (Allow, Block, Modify).
 
 ## 5. Errors and logging
 
@@ -180,11 +190,15 @@ stateDiagram-v2
 
 ## 6. Examples
 
-Two examples ship in `examples/`, each roughly 20 lines, and both are written
-against the protocol in §2 (they land with it, not before):
+Two examples ship in `examples/`, each roughly 20 lines:
 
-- `plugin.py` — declares one custom tool, answers `tool` calls.
-- `plugin.ts` — subscribes to `before_tool_call`, blocks a dangerous pattern.
+- `examples/echo-tool/plugin.py` — declares one custom tool, answers `tool` calls.
+- `examples/guard-plugin/plugin.js` — subscribes to `before_tool_call` and blocks
+  `git push --force` and `rm -rf /`. JS rather than TS because `bun` is optional
+  and `node` cannot run TypeScript; the file is written to be valid TS too.
+
+Copy either folder into `~/.zrocore/extensions/`, hit *Reload plugins*, and it
+is live.
 
 Their one job is to show the whole contract: read a line, match `type`, write a
 line. A plugin that needs more than that is doing something the core should own.
