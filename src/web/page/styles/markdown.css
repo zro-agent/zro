@@ -1,0 +1,28 @@
+/* Rendered model replies. */
+.prose { font-size: 0.9rem; line-height: 1.6; }
+.prose > :first-child { margin-top: 0; }
+.prose > :last-child { margin-bottom: 0; }
+.prose p, .prose ul, .prose ol, .prose pre, .prose blockquote, .prose table { margin: 0.55rem 0; }
+.prose ul { list-style: disc; padding-left: 1.3rem; }
+.prose ol { list-style: decimal; padding-left: 1.3rem; }
+.prose h1, .prose h2, .prose h3, .prose h4 { margin: 0.9rem 0 0.35rem; font-weight: 600; line-height: 1.3; }
+.prose h1 { font-size: 1.2rem; }
+.prose h2 { font-size: 1.08rem; }
+.prose h3 { font-size: 0.98rem; }
+.prose code { font-family: var(--mono); font-size: 0.85em; background: var(--bg-sunken); border: 1px solid var(--line); border-radius: 3px; padding: 0.02rem 0.25rem; }
+.prose pre { background: var(--bg-sunken); border: 1px solid var(--line); border-radius: var(--box); padding: 0.6rem 0.75rem; overflow-x: auto; }
+.prose pre code { background: none; border: 0; padding: 0; }
+.prose blockquote { border-left: 3px solid var(--line-strong); padding-left: 0.7rem; color: var(--text-dim); }
+.prose a { color: var(--accent); }
+.prose table { border-collapse: collapse; display: block; overflow-x: auto; }
+.prose th, .prose td { border: 1px solid var(--line); padding: 0.3rem 0.55rem; text-align: left; }
+.prose hr { border: 0; border-top: 1px solid var(--line); margin: 0.8rem 0; }
+.prose img { max-width: 100%; }
+
+.caret::after { content: "▍"; margin-left: 1px; color: var(--accent); animation: blink 1s steps(2, start) infinite; }
+@keyframes blink { to { visibility: hidden; } }
+
+@media (max-width: 700px) {
+  .rail { display: none; }
+  .turn { padding: 0.8rem 1rem; }
+}

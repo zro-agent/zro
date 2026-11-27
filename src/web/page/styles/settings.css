@@ -1,0 +1,32 @@
+/* Settings sections, lists, and the toast. */
+.settings { height: 100%; overflow-y: auto; }
+.settings-inner { max-width: 46rem; margin: 0 auto; padding: 2rem 1.5rem; }
+.settings-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; margin-bottom: 1.2rem; }
+.settings-head h1 { margin: 0; font-size: 1.25rem; }
+.settings-head p { margin: 0.15rem 0 0; font-size: 0.85rem; color: var(--text-dim); }
+.tabs { display: flex; gap: 0.2rem; margin-bottom: 1.2rem; border-bottom: 1px solid var(--line); }
+.tab { padding: 0.4rem 0.7rem; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--text-dim); font-size: 0.85rem; }
+.tab:hover { color: var(--text); }
+.tab.active { color: var(--text); border-bottom-color: var(--accent); }
+.panel { display: flex; flex-direction: column; gap: 0.9rem; }
+.field { display: flex; flex-direction: column; gap: 0.25rem; }
+.field-label { font-size: 0.65rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--text-faint); }
+.hint { font-size: 0.72rem; color: var(--text-faint); }
+.row { display: flex; gap: 0.5rem; align-items: center; }
+.right { display: flex; justify-content: flex-end; }
+.box { border: 1px solid var(--line); border-radius: var(--box); }
+.list { list-style: none; margin: 0; padding: 0.2rem; max-height: 18rem; overflow-y: auto; }
+.list button { display: flex; gap: 0.45rem; width: 100%; padding: 0.25rem 0.4rem; border: 0; border-radius: var(--field); background: none; text-align: left; font-size: 0.85rem; }
+.list button:hover:not(:disabled) { background: var(--bg-raised); }
+.list button:disabled { opacity: 0.6; }
+.list .marker { color: var(--text-faint); }
+.panel-box { padding: 0.6rem 0.7rem; background: var(--bg-raised); }
+.tool-row { display: flex; gap: 0.5rem; font-size: 0.85rem; }
+.tool-name { border: 1px solid var(--line); border-radius: 3px; padding: 0 0.3rem; font-family: var(--mono); font-size: 0.75rem; }
+.toast {
+  position: fixed; right: 1rem; bottom: 1rem;
+  padding: 0.5rem 0.8rem; border-radius: var(--field);
+  border: 1px solid var(--line); background: var(--bg-raised);
+  font-size: 0.85rem;
+}
+.toast.error { border-color: var(--bad); color: var(--bad); }

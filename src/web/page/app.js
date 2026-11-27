@@ -1,8 +1,8 @@
 // Mounts the two views and switches between them with the URL hash.
-const zroApp = (() => {
+const zroApp = (async () => {
   const app = document.getElementById("app");
-  const chat = zroChat.create();
-  const settings = zroSettings.create({ onSaved: () => chat.refreshWorkspace() });
+  const chat = await zroChat.create();
+  const settings = await zroSettings.create({ onSaved: () => chat.refreshWorkspace() });
 
   app.append(chat.root, settings.root);
   chat.wire();

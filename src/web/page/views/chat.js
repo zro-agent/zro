@@ -1,4 +1,4 @@
-// The chat view: a rail of saved chats beside one transcript.
+// Chat view: a rail of saved chats beside one transcript.
 const zroChat = (() => {
   const STORAGE_KEY = "zro.session";
   const SUGGESTIONS = [
@@ -8,53 +8,11 @@ const zroChat = (() => {
     "Create notes.md with a short plan",
   ];
 
-  const { api, streamReply } = zroApi;
-  const { render } = zroMarkdown;
-
-  function create() {
-    const root = document.createElement("section");
-    root.id = "view-chat";
-    root.style.cssText = "display:flex;flex:1;min-height:0";
-    root.innerHTML = `
-      <aside class="rail">
-        <div class="rail-top">
-          <button id="new-chat" class="btn btn-primary btn-sm" style="width:100%;text-align:left">+ New chat</button>
-        </div>
-        <div class="rail-label">Chats</div>
-        <nav id="chat-list" class="chat-list" aria-label="Chats"></nav>
-        <div class="rail-foot">
-          <button id="open-settings" class="btn btn-ghost btn-sm" style="width:100%;text-align:left">Settings</button>
-        </div>
-      </aside>
-      <div class="main">
-        <header class="top">
-          <h1 id="chat-title">New chat</h1>
-          <span id="workspace-chip" class="chip" title="Workspace">▸ <span id="workspace-name">no folder</span></span>
-          <div class="top-right">
-            <select id="model-select" class="select" aria-label="Model"></select>
-            <span class="dot" title="connected"></span>
-          </div>
-        </header>
-        <div id="transcript" class="scroll" aria-live="polite">
-          <div id="empty-state" class="empty">
-            <h2>zro</h2>
-            <p>One agent, four tools, one folder. Ask it to read, run, edit or write inside the workspace.</p>
-            <div id="empty-chips" class="chips"></div>
-          </div>
-          <div id="turns"></div>
-        </div>
-        <div class="composer-wrap">
-          <div class="composer">
-            <textarea id="composer" rows="1" placeholder="Ask, or describe a task…"></textarea>
-            <div class="composer-actions">
-              <span class="composer-hint">Enter to send · Shift+Enter for a new line</span>
-              <span class="spacer"></span>
-              <button id="stop-reply" class="btn btn-xs hidden">Stop</button>
-              <button id="send" class="btn btn-primary btn-xs">Send</button>
-            </div>
-          </div>
-        </div>
-      </div>`;
+  async function create() {
+    const { api, streamReply } = zroApi;
+    const { render } = zroMarkdown;
+    const [fragment] = await zroFragments.load("chat");
+    const root = fragment.firstElementChild;
 
     const $ = (id) => root.querySelector(`#${id}`);
     const chatList = $("chat-list");
