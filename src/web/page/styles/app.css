@@ -269,7 +269,6 @@ button:disabled {
 }
 
 .empty,
-.turn-inner,
 .composer {
   width: 100%;
   max-width: 720px;
@@ -320,41 +319,67 @@ button:disabled {
   color: var(--accent);
 }
 
+/* One column of bubbles: the user speaks from the right, zro from the left. */
 .turn {
-  padding: 10px 12px;
+  display: flex;
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 4px 0;
 }
 
-/* The user's turn is a tinted block; the reply sits on the page beside it. */
+.turn + .turn {
+  margin-top: 6px;
+}
+
+.turn-inner {
+  max-width: min(78%, 620px);
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-raised);
+}
+
+/* The user's bubble: terminal teal, hung on the right edge. */
 .turn.user {
-  background: var(--user-bg);
-  border-left: 3px solid var(--user-line);
-  border-radius: 8px;
-  box-shadow: -3px 0 10px var(--cyan-soft);
+  justify-content: flex-end;
 }
 
+.turn.user .turn-inner {
+  background: var(--user-bg);
+  border-color: var(--user-line);
+  border-bottom-right-radius: 3px;
+  box-shadow: 0 0 10px var(--cyan-soft);
+}
+
+.turn:not(.user) .turn-inner {
+  border-bottom-left-radius: 3px;
+}
+
+.turn-inner strong {
+  display: block;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-dim);
+  margin-bottom: 2px;
+}
+
+.turn.user .turn-inner strong {
+  color: var(--cyan);
+}
+
+.turn:not(.user) .turn-inner strong {
+  color: var(--accent);
+}
+
+/* a <strong> the model wrote inside a reply is not a bubble label */
 .turn-inner strong strong {
   display: inline;
   font-size: inherit;
   text-transform: none;
   letter-spacing: normal;
   color: var(--accent);
-}
-
-.turn.user + .turn {
-  margin-top: 12px;
-}
-
-.turn + .turn:not(.user) {
-  margin-top: 4px;
-}
-
-.turn-inner strong {
-  display: block;
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-dim);
-  margin-bottom: 2px;
 }
 
 .caret::after {
