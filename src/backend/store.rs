@@ -122,13 +122,31 @@ impl Store {
     }
 
     /// Appends one turn as a single transaction, so a half-saved turn never appears.
-    pub fn append_turn(&self, session_id: &str, user: &str, reply: &str) -> Result<()> {
+    /// `calls` are the tool calls behind the reply, as (name, arguments).
+    pub fn append_turn(
+        &self,
+        session_id: &str,
+        user: &str,
+        reply: &str,
+        calls: &[(String, String, String)],
+    ) -> Result<()> {
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
         for (role, content) in [("user", user), ("assistant", reply)] {
             transaction.execute(
                 "INSERT INTO messages (id, session_id, role, content) VALUES (?1, ?2, ?3, ?4)",
                 params![uuid::Uuid::new_v4().to_string(), session_id, role, content],
+            )?;
+        }
+        for (_, name, args) in calls {
+            transaction.execute(
+                "INSERT INTO messages (id, session_id, role, content) VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    uuid::Uuid::new_v4().to_string(),
+                    session_id,
+                    crate::backend::chat::TOOL_ROLE,
+                    format!("{name} {args}")
+                ],
             )?;
         }
         transaction.commit()?;
@@ -266,8 +284,8 @@ mod tests {
             workspace: None,
         };
         store.insert_session(&session).unwrap();
-        store.append_turn("s1", "one", "1").unwrap();
-        store.append_turn("s1", "two", "2").unwrap();
+        store.append_turn("s1", "one", "1", &[]).unwrap();
+        store.append_turn("s1", "two", "2", &[]).unwrap();
 
         let messages = store.messages("s1").unwrap();
         assert_eq!(

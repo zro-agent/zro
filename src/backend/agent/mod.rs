@@ -6,6 +6,7 @@ use rig_agent::{Agent as RigAgent, AgentBuilder};
 use rig_core::{
     DynModel,
     completion::Message,
+    message::ToolCall,
     operation::Completion,
     streaming::{Item, StreamEvent},
     wasm_compat::WasmBoxedStream,
@@ -14,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
+    mpsc::Sender,
 };
 
 use crate::backend::workspace::Workspace;
@@ -23,6 +25,13 @@ pub struct AgentMetadata {
     pub id: String,
     pub name: String,
     pub description: String,
+}
+
+/// One call the model asked for in a finished turn, recorded after the reply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCallRecord {
+    pub name: String,
+    pub args: String,
 }
 
 const DEFAULT_MAIN_PREAMBLE: &str =
@@ -63,11 +72,16 @@ pub fn validate_agent_settings(settings: &AgentSettings) -> Result<()> {
 
 pub trait Agent: Send + Sync {
     fn metadata(&self) -> &AgentMetadata;
-    fn respond<'a>(&'a self, messages: &'a [Message]) -> BoxFuture<'a, Result<String>>;
-    /// Same run as `respond`, but text arrives as it is written.
+    /// Runs the turn and hands back the calls the model made along the way.
+    fn respond<'a>(
+        &'a self,
+        messages: &'a [Message],
+    ) -> BoxFuture<'a, Result<(String, Vec<ToolCallRecord>)>>;
+    /// Same run as `respond`, but text arrives as it is written; calls land in `calls`.
     fn respond_stream<'a>(
         &'a self,
         messages: &'a [Message],
+        calls: Sender<ToolCallRecord>,
     ) -> BoxFuture<'a, Result<WasmBoxedStream<'static, Result<String, String>>>>;
 }
 
@@ -93,7 +107,8 @@ impl MainAgent {
         let mut builder = AgentBuilder::new(model.clone())
             .additional_params(serde_json::json!({"stream": false}));
         if let Some(workspace) = workspace {
-            for tool in crate::backend::tools::ToolSet::new(workspace).tools() {                builder = builder.dynamic_tool(tool);
+            for tool in crate::backend::tools::ToolSet::new(workspace).tools() {
+                builder = builder.dynamic_tool(tool);
             }
         }
         let runtime = builder
@@ -121,6 +136,7 @@ impl Agent for MainAgent {
     fn respond_stream<'a>(
         &'a self,
         messages: &'a [Message],
+        calls: Sender<ToolCallRecord>,
     ) -> BoxFuture<'a, Result<WasmBoxedStream<'static, Result<String, String>>>> {
         Box::pin(async move {
             let (prompt, history) = messages
@@ -144,6 +160,11 @@ impl Agent for MainAgent {
                         Ok(MultiTurnStreamItem::StreamAssistantItem(
                             Item::Event(StreamEvent::Text { text, .. }),
                         )) => yield Ok(text),
+                        // Rig runs these calls itself; recording them keeps the next turn honest.
+                        Ok(MultiTurnStreamItem::ToolCall { tool_call }) => {
+                            // The reader may be gone; a lost record is not a failed turn.
+                            calls.send(record(&tool_call)).ok();
+                        }
                         Ok(_) => continue,
                         Err(error) => {
                             yield Err(error.to_string());
@@ -156,7 +177,10 @@ impl Agent for MainAgent {
         })
     }
 
-    fn respond<'a>(&'a self, messages: &'a [Message]) -> BoxFuture<'a, Result<String>> {
+    fn respond<'a>(
+        &'a self,
+        messages: &'a [Message],
+    ) -> BoxFuture<'a, Result<(String, Vec<ToolCallRecord>)>> {
         Box::pin(async move {
             let (prompt, history) = messages
                 .split_last()
@@ -168,8 +192,33 @@ impl Agent for MainAgent {
                 .max_turns(64)
                 .history(history.iter().cloned())
                 .await?;
-            Ok(response.output())
+            let calls = response.messages().iter().flat_map(tool_calls).collect();
+            Ok((response.output(), calls))
         })
+    }
+}
+
+/// The calls a run message holds, if it holds any.
+fn tool_calls(message: &Message) -> Vec<ToolCallRecord> {
+    match message {
+        Message::Assistant(message) => message
+            .content
+            .iter()
+            .filter_map(|part| match part {
+                rig_core::completion::message::AssistantContent::ToolCall(call) => {
+                    Some(record(call))
+                }
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn record(call: &ToolCall) -> ToolCallRecord {
+    ToolCallRecord {
+        name: call.function.name.to_string(),
+        args: serde_json::Value::Object(call.function.arguments.clone()).to_string(),
     }
 }
 
@@ -212,12 +261,17 @@ mod tests {
         ];
 
         assert_eq!(agent.metadata().id, "main-agent");
-        let mut stream = agent.respond_stream(&messages).await.unwrap();
+        let (calls, made) = std::sync::mpsc::channel();
+        let mut stream = agent.respond_stream(&messages, calls).await.unwrap();
         let mut deltas = String::new();
         while let Some(delta) = stream.next().await {
             deltas.push_str(&delta.unwrap());
         }
         assert_eq!(deltas, "answer");
+        assert!(
+            made.try_iter().collect::<Vec<_>>().is_empty(),
+            "no tools were called"
+        );
 
         let request = model.requests().pop().unwrap();
         assert!(

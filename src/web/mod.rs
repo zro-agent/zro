@@ -99,7 +99,10 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), 200, "{path}");
             assert_eq!(
-                response.headers().get(CACHE_CONTROL).map(|v| v.to_str().unwrap()),
+                response
+                    .headers()
+                    .get(CACHE_CONTROL)
+                    .map(|v| v.to_str().unwrap()),
                 Some("no-cache"),
                 "{path}"
             );

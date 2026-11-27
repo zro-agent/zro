@@ -1,4 +1,4 @@
-use crate::backend::agent::{Agent, AgentSettings, MainAgent};
+use crate::backend::agent::{Agent, AgentSettings, MainAgent, ToolCallRecord};
 use crate::backend::provider::ProviderConfig;
 use crate::backend::store::{Store, StoredSession};
 use crate::backend::workspace::Workspace;
@@ -6,13 +6,19 @@ use anyhow::{Result, anyhow, bail};
 use async_stream::stream;
 use futures::StreamExt;
 use rig_core::{
-    completion::{Message, message::UserContent},
+    completion::{
+        Message,
+        message::{AssistantContent, UserContent},
+    },
     wasm_compat::WasmBoxedStream,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
+
+/// A recorded tool call sits in the transcript as its own row, so reloads keep it.
+pub const TOOL_ROLE: &str = "tool";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
@@ -41,6 +47,8 @@ pub struct ChatSession {
     store: Arc<Store>,
     // Set by a cancel request; the running stream checks it between fragments.
     cancel: Arc<std::sync::atomic::AtomicBool>,
+    /// Calls the model made in the turn being saved, as (question, name, args).
+    pending_tools: Vec<(String, String, String)>,
 }
 
 impl ChatSession {
@@ -72,6 +80,7 @@ impl ChatSession {
             workspace,
             store,
             cancel,
+            pending_tools: Vec::new(),
         }
     }
 
@@ -91,48 +100,70 @@ impl ChatSession {
         Ok(response)
     }
 
-    /// Streams the reply. The caller saves the turn with `finish_stream` once it ends.
+    /// Streams the reply. The caller saves the turn with `finish_stream` once it ends,
+    /// and reads the calls the model made from the returned receiver.
     pub async fn send_message_stream(
         &mut self,
         content: &str,
         model_name: Option<&str>,
-    ) -> Result<WasmBoxedStream<'static, Result<String, String>>> {
+    ) -> Result<(
+        WasmBoxedStream<'static, Result<String, String>>,
+        std::sync::mpsc::Receiver<ToolCallRecord>,
+    )> {
         self.select_model(model_name);
         self.cancel
             .store(false, std::sync::atomic::Ordering::Relaxed);
-        self.agent.respond_stream(&self.history(content)).await
+        let (calls, made) = std::sync::mpsc::channel();
+        let deltas = self
+            .agent
+            .respond_stream(&self.history(content), calls)
+            .await?;
+        Ok((deltas, made))
     }
 
     /// Records the user turn and the complete reply, then persists them.
     /// An abandoned turn keeps only the question: half an answer is not history.
     pub fn finish_stream(&mut self, content: &str, reply: &str, cancelled: bool) -> Result<()> {
         let reply = if cancelled { "" } else { reply };
-        self.store.append_turn(&self.id, content, reply)?;
-        self.messages.push(ChatMessage {
-            id: Uuid::new_v4().to_string(),
-            role: "user".to_string(),
-            content: content.to_string(),
-        });
+        let calls = std::mem::take(&mut self.pending_tools);
+        self.store.append_turn(&self.id, content, reply, &calls)?;
+        self.push("user", content);
         if cancelled {
             return Ok(());
         }
-        self.messages.push(ChatMessage {
-            id: Uuid::new_v4().to_string(),
-            role: "assistant".to_string(),
-            content: reply.to_string(),
-        });
+        self.push("assistant", reply);
+        for (_, name, args) in &calls {
+            self.push(TOOL_ROLE, &format!("{name} {args}"));
+        }
         Ok(())
     }
 
+    fn push(&mut self, role: &str, content: &str) {
+        self.messages.push(ChatMessage {
+            id: Uuid::new_v4().to_string(),
+            role: role.to_string(),
+            content: content.to_string(),
+        });
+    }
+
+    /// Past turns, then this question. Recorded calls are written onto the reply they
+    /// belong to, so the model knows what it already ran instead of repeating it.
     fn history(&self, content: &str) -> Vec<Message> {
-        self.messages
-            .iter()
-            .map(|m| match m.role.as_str() {
-                "assistant" => Message::assistant(m.content.clone()),
-                _ => Message::from(UserContent::text(m.content.clone())),
-            })
-            .chain(std::iter::once(Message::from(UserContent::text(content))))
-            .collect()
+        let mut history = Vec::with_capacity(self.messages.len() + 1);
+        for message in &self.messages {
+            match message.role.as_str() {
+                "user" => history.push(Message::from(UserContent::text(message.content.clone()))),
+                TOOL_ROLE => {
+                    let ran = format!("[ran {}]", message.content);
+                    if let Some(Message::Assistant(turn)) = history.last_mut() {
+                        turn.content.push(AssistantContent::text(ran));
+                    }
+                }
+                _ => history.push(Message::assistant(message.content.clone())),
+            }
+        }
+        history.push(Message::from(UserContent::text(content.to_string())));
+        history
     }
 
     fn select_model(&mut self, model_name: Option<&str>) {
@@ -167,7 +198,8 @@ impl ChatSession {
             .collect();
 
         tracing::debug!(agent_id = %self.agent.metadata().id, "Running chat agent");
-        let response_text = self.agent.respond(&history).await?;
+        let (response_text, calls) = self.agent.respond(&history).await?;
+        self.record_calls(content, &calls);
 
         self.messages.push(ChatMessage {
             id: Uuid::new_v4().to_string(),
@@ -176,6 +208,14 @@ impl ChatSession {
         });
 
         Ok(response_text)
+    }
+
+    /// Parks this turn's calls until the reply is saved, so they land in one transaction.
+    fn record_calls(&mut self, content: &str, calls: &[ToolCallRecord]) {
+        self.pending_tools = calls
+            .iter()
+            .map(|call| (content.to_string(), call.name.clone(), call.args.clone()))
+            .collect();
     }
 
     pub fn get_messages(&self) -> &[ChatMessage] {
@@ -370,16 +410,17 @@ impl ChatManager {
         settings: &AgentSettings,
     ) -> Result<WasmBoxedStream<'static, Result<String, String>>> {
         let session = self.session(session_id).await?;
-        let (deltas, cancel) = {
+        let (deltas, calls, cancel) = {
             let mut locked = session.lock().await;
             locked.apply_settings(provider, settings, self.default_workspace().await.as_ref());
-            let deltas = locked.send_message_stream(content, model_name).await?;
-            (deltas, locked.cancel.clone())
+            let (deltas, calls) = locked.send_message_stream(content, model_name).await?;
+            (deltas, calls, locked.cancel.clone())
         };
         let content = content.to_string();
         let mut reply = String::new();
         let items = stream! {
             let mut deltas = deltas;
+            let calls = calls;
             while let Some(delta) = deltas.next().await {
                 match delta {
                     Ok(fragment) => {
@@ -389,10 +430,13 @@ impl ChatManager {
                     Err(error) => {
                         // Whatever arrived before the failure is still worth keeping.
                         drop(deltas);
-                        let saved = session
-                            .lock()
-                            .await
-                            .finish_stream(&content, &reply, false);
+                        let mut locked = session.lock().await;
+                        // The agent's stream is gone, so its sender is closed and this ends.
+                        locked.pending_tools = calls
+                            .into_iter()
+                            .map(|call| (content.clone(), call.name, call.args))
+                            .collect();
+                        let saved = locked.finish_stream(&content, &reply, false);
                         if let Err(error) = saved {
                             tracing::warn!(%error, "turn could not be saved");
                         }
@@ -402,10 +446,12 @@ impl ChatManager {
                 }
             }
             let cancelled = cancel.load(std::sync::atomic::Ordering::Relaxed);
-            let saved = session
-                .lock()
-                .await
-                .finish_stream(&content, &reply, cancelled);
+            let mut locked = session.lock().await;
+            locked.pending_tools = calls
+                .into_iter()
+                .map(|call| (content.clone(), call.name, call.args))
+                .collect();
+            let saved = locked.finish_stream(&content, &reply, cancelled);
             if let Err(error) = saved {
                 yield Err(error.to_string());
             }
@@ -413,9 +459,14 @@ impl ChatManager {
         Ok(Box::pin(items))
     }
 
+    /// What the app shows: recorded tool calls stay internal to the model.
     pub async fn get_messages(&self, session_id: &str) -> Result<Vec<ChatMessage>> {
         let session = self.session(session_id).await?;
-        Ok(session.lock().await.get_messages().to_vec())
+        let messages = session.lock().await.get_messages().to_vec();
+        Ok(messages
+            .into_iter()
+            .filter(|message| message.role != TOOL_ROLE)
+            .collect())
     }
 
     pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>> {
@@ -431,7 +482,11 @@ impl ChatManager {
                         SessionSummary {
                             id: id.clone(),
                             title: session.title.clone(),
-                            message_count: session.messages.len(),
+                            message_count: session
+                                .messages
+                                .iter()
+                                .filter(|message| message.role != TOOL_ROLE)
+                                .count(),
                             workspace: session
                                 .workspace
                                 .as_ref()
@@ -452,7 +507,12 @@ impl ChatManager {
                     message_count: self
                         .store
                         .messages(&stored.id)
-                        .map(|m| m.len())
+                        .map(|messages| {
+                            messages
+                                .iter()
+                                .filter(|message| message.role != TOOL_ROLE)
+                                .count()
+                        })
                         .unwrap_or(0),
                     id: stored.id,
                     title: stored.title,
@@ -526,8 +586,9 @@ impl ChatManager {
 
 #[cfg(test)]
 mod tests {
-    use super::{AgentSettings, ChatManager, ChatSession};
+    use super::{AgentSettings, ChatManager, ChatSession, TOOL_ROLE};
     use crate::backend::provider::ProviderConfig;
+    use crate::backend::store::StoredSession;
 
     fn store() -> std::sync::Arc<super::Store> {
         let dir = tempfile::tempdir().unwrap();
@@ -554,6 +615,50 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let manager = open(dir.path());
         (dir, manager)
+    }
+
+    #[test]
+    fn a_turn_that_ran_tools_keeps_them_in_history_and_in_the_store() {
+        let store = store();
+        store
+            .insert_session(&StoredSession {
+                id: "s1".into(),
+                title: "t".into(),
+                model: "default".into(),
+                workspace: None,
+            })
+            .unwrap();
+        let mut session = ChatSession::new(
+            "s1".into(),
+            "t".into(),
+            Vec::new(),
+            "default".into(),
+            ProviderConfig::default(),
+            AgentSettings::default(),
+            None,
+            store.clone(),
+        );
+
+        session.pending_tools = vec![(
+            "list the files".into(),
+            "bash".into(),
+            r#"{"cmd":"ls"}"#.into(),
+        )];
+        session
+            .finish_stream("list the files", "three files", false)
+            .unwrap();
+
+        // The model is reminded of what it ran, every turn after that one.
+        let history = session.history("and now?");
+        let replay = format!("{:?}", history[1]);
+        assert!(replay.contains("bash"), "{replay}");
+        assert!(replay.contains("three files"), "{replay}");
+
+        // The row is stored, so a reload keeps it, but it never reaches the chat view.
+        let stored = store.messages("s1").unwrap();
+        assert_eq!(stored.len(), 3, "user, assistant, tool");
+        assert_eq!(stored[2].role, TOOL_ROLE);
+        assert_eq!(session.get_messages().len(), 3);
     }
 
     #[test]
