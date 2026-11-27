@@ -4,30 +4,30 @@
   color-scheme: dark;
 
   /* Grey night: neutral cool grey, no colour cast. */
-  --bg: #0e1013;
-  --bg-raised: #16191d;
-  --bg-input: #1e2228;
-  --line: #31363e;
+  --bg: #101215;
+  --bg-raised: #181b20;
+  --bg-input: #20242b;
+  --line: #353a43;
 
   /* Text: clean paper white. */
-  --text: #e9edf2;
-  --text-dim: #97a1ad;
+  --text: #e4e8ee;
+  --text-dim: #9aa4b0;
 
   /* Neon pair on plain grey: hot red-pink is the accent, sodium yellow the second voice. */
-  --accent: #ff3b6b;
-  --accent-soft: rgba(255, 59, 107, 0.14);
-  --accent-line: rgba(255, 59, 107, 0.5);
-  --accent-glow: rgba(255, 59, 107, 0.2);
-  --signal: #ffe14d;
-  --signal-soft: rgba(255, 225, 77, 0.12);
-  --signal-fg: #0e1013;
+  --accent: #f9507a;
+  --accent-soft: rgba(249, 80, 122, 0.14);
+  --accent-line: rgba(249, 80, 122, 0.5);
+  --accent-glow: rgba(249, 80, 122, 0.2);
+  --signal: #f7da5f;
+  --signal-soft: rgba(247, 218, 95, 0.12);
+  --signal-fg: #101215;
 
   /* The user's turn: neutral lift, accent edge. */
-  --user-bg: #1b2027;
-  --user-line: #ff3b6b;
+  --user-bg: #1d2229;
+  --user-line: #f9507a;
 
   /* Status. */
-  --bad: #ff6b5e;
+  --bad: #f5756a;
 
   --focus: var(--signal);
 
