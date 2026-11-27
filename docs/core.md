@@ -55,6 +55,13 @@ flowchart TD
 - Conversation state lives in the host (the store), not in the Rig agent.
   Each turn sends the whole history, so swapping the agent or model never loses
   context.
+- A turn that called tools keeps that fact. The calls are recorded as their own
+  `tool` rows in `messages` (`ChatSession::pending_tools` → `Store::append_turn`),
+  and the next send replays each one as a `[ran <name> <args>]` line on the reply
+  it belongs to. The model sees what it already ran instead of running it again.
+  Those rows never reach the chat view: `ChatManager::get_messages` drops them,
+  and so does the session message count.
+- The app shows the question and the answer; the model sees the calls as well.
 - Streaming text reaches the UI as it arrives.
 - A run can be cancelled mid-flight; cancelling drops the stream.
 - `max_turns` caps tool-calling loops (currently 64).
@@ -70,7 +77,9 @@ Exactly four, all bound to one workspace folder:
 | `edit` | Replace one exact snippet |
 | `bash` | Run one shell command inside the workspace |
 
-Rules:
+Each tool declares the arguments it takes (`ToolSpec`), and the model is told
+about them before it picks one. A tool's answer is text; the model gets it in
+the same run that asked for it.
 
 - Output is capped (`50 KB`, `2000` lines) so a big file cannot flood the model.
 - `bash` has a timeout (`120s`) and is killed on drop.
@@ -104,10 +113,16 @@ flowchart LR
 
 1. **A tool slot.** Each plugin tool becomes a `DynamicTool` registered on
    `AgentBuilder` alongside the built-in four. Built-ins cannot be shadowed.
+   Today the slot is the seam in `tools/mod.rs` that appends extension tools to
+   the built-in list; `agent/mod.rs` only asks `ToolSet::tools()`.
 2. **A hook slot.** One `AgentHook` is installed on the agent. Plugins must not
    need a second registration path.
 3. **A lifecycle.** The host scans plugin folders at startup and on `/reload`,
-   and rebuilds the agent while keeping message history.
+   and rebuilds the agent while keeping message history. Today only the HTTP
+   route and startup folder scan exist; the REPL command does not.
+
+The seam is one-sided right now: the slot exists, the plugin side of it is still
+the old shell-command form described in `extensions.md`.
 
 The core does **not** know:
 
@@ -130,6 +145,7 @@ Those are defined in `extensions.md`.
 | Need | Where |
 |---|---|
 | Rebuild agent, keep history | `/reload` (REPL command or HTTP route) |
+| Record what a turn ran | `ChatSession::pending_tools` → `Store::append_turn` |
 | Run a turn | chat session |
 | Cancel a turn | cancel flag checked between fragments |
 | Settings (provider, model, workspace, agent) | config store |

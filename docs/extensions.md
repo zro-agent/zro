@@ -5,7 +5,12 @@ The host side is `extensions.rs` only. The core lists its two obligations
 (tool slot, hook slot) in `core.md`; nothing here may require a change outside
 `extensions.rs` plus the one line that installs the hooks.
 
-## 1. Files and placement
+**Where this stands today:** this file is the target. What the code does now is
+the older, smaller form — a folder holding `tool.json` describes one tool, and
+the host runs that tool by substituting `{name}` placeholders into a shell
+command (`tools/extension.rs`). There is no `init` handshake, no long-lived
+process, no `event` message and no hook slot. The three-message protocol in §2
+is what replaces that, and it is not written yet.
 
 ## 1. Files and placement
 
@@ -175,10 +180,14 @@ stateDiagram-v2
 
 ## 6. Examples
 
-Two examples ship in `examples/`, each roughly 20 lines:
+Two examples ship in `examples/`, each roughly 20 lines, and both are written
+against the protocol in §2 (they land with it, not before):
 
 - `plugin.py` — declares one custom tool, answers `tool` calls.
 - `plugin.ts` — subscribes to `before_tool_call`, blocks a dangerous pattern.
+
+Their one job is to show the whole contract: read a line, match `type`, write a
+line. A plugin that needs more than that is doing something the core should own.
 
 ## 7. Out of scope
 
