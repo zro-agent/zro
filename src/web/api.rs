@@ -592,14 +592,18 @@ pub(super) async fn chat_stream_handler(
         while let Some(delta) = receiver.recv().await {
             // One event per line: axum allows a single data field per event.
             let batch: Vec<Event> = match delta {
-                Ok(text) => text
-                    .split_inclusive('\n')
-                    .map(|line| {
-                        Event::default()
-                            .event("delta")
-                            .data(line.trim_end_matches('\n'))
-                    })
-                    .collect(),
+                Ok(text) => match text.strip_prefix(crate::backend::chat::TOOL_DELTA) {
+                    // A tool call rides the same stream, marked so the page can style it.
+                    Some(call) => vec![Event::default().event("tool").data(call)],
+                    None => text
+                        .split_inclusive('\n')
+                        .map(|line| {
+                            Event::default()
+                                .event("delta")
+                                .data(line.trim_end_matches('\n'))
+                        })
+                        .collect(),
+                },
                 Err(error) => vec![Event::default().event("error").data(error)],
             };
             for event in batch {

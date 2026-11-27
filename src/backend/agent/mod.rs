@@ -169,7 +169,7 @@ fn tool_call(kind: &EffectKind) -> Option<(String, String)> {
 }
 
 /// One call the model asked for in a finished turn, recorded after the reply.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ToolCallRecord {
     pub name: String,
     pub args: String,

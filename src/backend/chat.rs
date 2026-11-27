@@ -21,6 +21,18 @@ use uuid::Uuid;
 /// A recorded tool call sits in the transcript as its own row, so reloads keep it.
 pub const TOOL_ROLE: &str = "tool";
 
+/// Marks a stream delta that carries a tool call instead of reply text.
+pub const TOOL_DELTA: &str = "\u{0}tool";
+
+/// Everything the model has called so far in this turn.
+fn take_calls(calls: &std::sync::Mutex<std::sync::mpsc::Receiver<ToolCallRecord>>) -> Vec<ToolCallRecord> {
+    calls
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .try_iter()
+        .collect()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub id: String,
@@ -466,10 +478,21 @@ impl ChatManager {
         };
         let content = content.to_string();
         let mut reply = String::new();
+        // A sync channel is not Send-safe across awaits; a Mutex makes it so.
+        let calls = std::sync::Mutex::new(calls);
         let items = stream! {
             let mut deltas = deltas;
-            let calls = calls;
-            while let Some(delta) = deltas.next().await {
+            loop {
+                // Tool calls are announced as they arrive, before the answer text.
+                let calls_now: Vec<ToolCallRecord> = take_calls(&calls);
+                for call in calls_now {
+                    let line = serde_json::to_string(&call).unwrap_or_default();
+                    yield Ok(format!("{TOOL_DELTA}{line}"));
+                }
+                let delta = match deltas.next().await {
+                    Some(delta) => delta,
+                    None => break,
+                };
                 match delta {
                     Ok(fragment) => {
                         reply.push_str(&fragment);
@@ -478,9 +501,13 @@ impl ChatManager {
                     Err(error) => {
                         // Whatever arrived before the failure is still worth keeping.
                         drop(deltas);
+                        for call in take_calls(&calls) {
+                            let line = serde_json::to_string(&call).unwrap_or_default();
+                            yield Ok(format!("{TOOL_DELTA}{line}"));
+                        }
                         let mut locked = session.lock().await;
                         // The agent's stream is gone, so its sender is closed and this ends.
-                        locked.pending_tools = calls
+                        locked.pending_tools = take_calls(&calls)
                             .into_iter()
                             .map(|call| (content.clone(), call.name, call.args))
                             .collect();
@@ -493,9 +520,13 @@ impl ChatManager {
                     }
                 }
             }
+            for call in take_calls(&calls) {
+                let line = serde_json::to_string(&call).unwrap_or_default();
+                yield Ok(format!("{TOOL_DELTA}{line}"));
+            }
             let cancelled = cancel.load(std::sync::atomic::Ordering::Relaxed);
             let mut locked = session.lock().await;
-            locked.pending_tools = calls
+            locked.pending_tools = take_calls(&calls)
                 .into_iter()
                 .map(|call| (content.clone(), call.name, call.args))
                 .collect();
@@ -507,14 +538,10 @@ impl ChatManager {
         Ok(Box::pin(items))
     }
 
-    /// What the app shows: recorded tool calls stay internal to the model.
+    /// Every row, tool calls included: the page shows those as quiet notes.
     pub async fn get_messages(&self, session_id: &str) -> Result<Vec<ChatMessage>> {
         let session = self.session(session_id).await?;
-        let messages = session.lock().await.get_messages().to_vec();
-        Ok(messages
-            .into_iter()
-            .filter(|message| message.role != TOOL_ROLE)
-            .collect())
+        Ok(session.lock().await.get_messages().to_vec())
     }
 
     pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>> {

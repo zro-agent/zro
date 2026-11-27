@@ -339,6 +339,30 @@ button:disabled {
   color: var(--accent);
 }
 
+/* A tool call: present in the transcript, quieter than either voice. */
+.turn-note {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 2px 2px 2px 10px;
+  border-left: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.turn-note code {
+  color: var(--signal);
+  font-size: 12px;
+}
+
+.turn-note span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* a <strong> the model wrote inside a reply is not a bubble label */
 .turn-inner strong strong {
   display: inline;

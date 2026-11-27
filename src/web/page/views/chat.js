@@ -95,7 +95,21 @@ const zroChat = (() => {
       return { article, body };
     }
 
+    // A tool call is a footnote, not an answer: one dim line, no bubble.
+    function toolNote(content) {
+      const [name, ...rest] = content.split(" ");
+      const note = document.createElement("article");
+      note.className = "turn-note";
+      const tool = document.createElement("code");
+      tool.textContent = name;
+      const args = document.createElement("span");
+      args.textContent = rest.join(" ");
+      note.append(tool, args);
+      return note;
+    }
+
     function turnElement(role, content) {
+      if (role === "tool") return toolNote(content);
       const article = document.createElement("article");
       article.className = role === "user" ? "turn user" : "turn";
       const inner = document.createElement("div");
@@ -209,6 +223,13 @@ const zroChat = (() => {
             reply.body.classList.remove("caret");
             reply.body.textContent = draft.text;
             break;
+          }
+          if (event.type === "tool") {
+            // Announce the call where it happened, above the answer being written.
+            const call = JSON.parse(event.data);
+            turns.insertBefore(toolNote(`${call.name} ${call.args}`), reply.article);
+            scrollDown();
+            continue;
           }
           if (event.type !== "delta") continue;
           draft.text += event.data;
