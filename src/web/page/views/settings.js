@@ -1,7 +1,8 @@
 // Settings view: one tab per section, each saved on its own.
 const zroSettings = (() => {
-  const SECTIONS = ["provider", "workspace", "agent", "tools", "plugins"];
+  const SECTIONS = ["provider", "agent", "tools"];
   const TAB_KEY = "zro.settings.tab";
+  const OLD_TABS = { "section-workspace": "section-agent", "section-plugins": "section-tools" }; // merged tabs
   const LIMIT = 20000; // validate_agent_settings in src/backend/agent/mod.rs
 
   function say(section, message, error = false) {
@@ -374,7 +375,7 @@ const zroSettings = (() => {
     }
 
     // ---- workspace folders
-    const workspace = $("section-workspace");
+    const workspace = $("workspace-block");
     const pathInput = $("workspace-path");
     const entries = $("workspace-entries");
     const upButton = $("workspace-up");
@@ -500,26 +501,13 @@ const zroSettings = (() => {
       }),
     );
 
-    // ---- tools and plugins
-    const tools = $("section-tools");
-    const plugins = $("section-plugins");
+    // ---- tools: the built-in ones, then one card per plugin with the tools it brings
+    const pluginBlock = $("plugins-block");
     const reloadButton = $("reload-extensions");
 
     const DEFERRED_HINT = "Not listed up front: the model finds it with tool_search and runs it with use_tool.";
 
-    function toolRow(tool) {
-      const chips = [badge(tool.source, "", true)];
-      if (tool.deferred) chips.push(badge("deferred", DEFERRED_HINT));
-      return row(tool.name, tool.description, chips);
-    }
-
-    // Built-ins first, then plugins in the order the API gave them.
-    const builtInFirst = (list) => [...list.filter((t) => t.source === "built-in"), ...list.filter((t) => t.source !== "built-in")];
-
-    const loadTools = () =>
-      attempt(tools, async () => {
-        fillList($("tool-list"), builtInFirst(await api.tools()).map(toolRow), "No tools.");
-      });
+    const toolRow = (tool) => row(tool.name, tool.description, tool.deferred ? [badge("deferred", DEFERRED_HINT)] : []);
 
     function pageLink(page) {
       const link = document.createElement("a");
@@ -530,30 +518,41 @@ const zroSettings = (() => {
       return link;
     }
 
-    function showPlugins(loaded, toolList) {
-      const deferred = new Set(toolList.filter((t) => t.deferred).map((t) => t.name));
-      const name = (tool) => (deferred.has(tool) ? `${tool} (deferred)` : tool);
-      const detail = (plugin) =>
-        [
-          plugin.tools.length ? `tools: ${plugin.tools.map(name).join(", ")}` : "no tools",
-          plugin.hooks.length ? `hooks: ${plugin.hooks.join(", ")}` : "no hooks",
-        ].join(" · ");
-      const item = (plugin) => row(plugin.name, detail(plugin), (plugin.pages ?? []).map(pageLink));
-      fillList($("plugin-list"), loaded.plugins.map(item), "No plugins loaded.");
+    function pluginCard(plugin, toolList) {
+      const item = document.createElement("li");
+      item.className = "plugin-card";
+      const head = document.createElement("div");
+      head.className = "plugin-head";
+      const name = document.createElement("strong");
+      name.textContent = plugin.name;
+      const hooks = plugin.hooks.map((hook) => badge(hook, "", true));
+      if (!hooks.length) hooks.push(Object.assign(document.createElement("span"), { textContent: "no hooks", className: "hint" }));
+      head.append(name, ...hooks, ...(plugin.pages ?? []).map(pageLink));
+      const own = document.createElement("ul");
+      own.className = "list";
+      fillList(own, toolList.filter((tool) => tool.source === plugin.name).map(toolRow), "no tools");
+      item.append(head, own);
+      return item;
     }
 
-    const loadPlugins = () =>
-      attempt(plugins, async () => showPlugins(...(await Promise.all([api.extensions(), api.tools()]))));
+    function showTools(toolList, loaded) {
+      fillList($("builtin-list"), toolList.filter((tool) => tool.source === "built-in").map(toolRow), "No built-in tools.");
+      const empty = "No plugins installed. See docs/building-extensions.md to write one.";
+      fillList($("plugin-list"), loaded.plugins.map((plugin) => pluginCard(plugin, toolList)), empty);
+    }
+
+    const loadTools = () =>
+      attempt(pluginBlock, async () => showTools(...(await Promise.all([api.tools(), api.extensions()]))));
 
     reloadButton.addEventListener("click", async () => {
       reloadButton.disabled = true;
-      say(plugins, "Reloading…");
+      say(pluginBlock, "Reloading…");
       // Rebuilding an agent starts processes, so this can take a moment.
-      await attempt(plugins, async () => {
+      await attempt(pluginBlock, async () => {
         const loaded = await api.reloadExtensions();
-        showPlugins(loaded, await api.tools());
-        await Promise.all([loadTools(), onSaved?.()]);
-        say(plugins, `Loaded ${loaded.plugins.length} plugins, ${loaded.tools.length} tools.`);
+        showTools(await api.tools(), loaded);
+        await onSaved?.();
+        say(pluginBlock, `Loaded ${loaded.plugins.length} plugins, ${loaded.tools.length} tools.`);
       });
       reloadButton.disabled = false;
     });
@@ -561,6 +560,7 @@ const zroSettings = (() => {
     // ---- page chrome
     const tabs = [...root.querySelectorAll("[data-tab]")];
     function openTab(id) {
+      id = OLD_TABS[id] ?? id;
       if (!tabs.some((tab) => tab.dataset.tab === id)) id = tabs[0].dataset.tab;
       for (const tab of tabs) {
         const active = tab.dataset.tab === id;
@@ -602,7 +602,6 @@ const zroSettings = (() => {
           attempt(workspace, async () => showFolders(await api.workspaces())),
           attempt(agentForm, async () => agent.fill(await api.mainAgent())),
           loadTools(),
-          loadPlugins(),
         ]);
         await browse(folders.default || "~");
       },

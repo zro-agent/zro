@@ -1,9 +1,21 @@
-<section class="section" id="section-tools">
-  <h2>Tools</h2>
-  <p class="hint">
-    What the agent can call, read-only. A <em>deferred</em> tool is not shown to the model up front: it
-    finds it with <code>tool_search</code> and runs it with <code>use_tool</code>, which keeps its prompt short.
-  </p>
-  <ul id="tool-list" class="list"></ul>
-  <p class="status" role="status"></p>
-</section>
+<div class="section" id="section-tools">
+  <section class="block">
+    <h2>Built-in tools</h2>
+    <p class="hint">Always available inside the chat's workspace folder.</p>
+    <ul id="builtin-list" class="list"></ul>
+  </section>
+
+  <section class="block" id="plugins-block">
+    <div class="section-head">
+      <h2>Plugins</h2>
+      <button type="button" id="reload-extensions">Reload plugins</button>
+    </div>
+    <p class="status" role="status"></p>
+    <p class="hint">
+      Folders in <code>~/.zrocore/extensions</code> and <code>.zrocore/extensions</code>. Reload restarts them
+      and rebuilds every idle agent; chats keep their history. A <em>deferred</em> tool is not shown to the
+      model up front: it finds it with <code>tool_search</code> and runs it with <code>use_tool</code>.
+    </p>
+    <ul id="plugin-list" class="cards"></ul>
+  </section>
+</div>

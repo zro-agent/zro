@@ -1,20 +1,39 @@
 <div class="section" id="section-agent">
-  <h2>Agent</h2>
-  <p class="hint">Which model new chats start with, and how the main agent behaves.</p>
+  <section class="block" id="workspace-block">
+    <h2>Workspace folders</h2>
+    <p class="hint">Tools may only touch the folder of the chat they run in. New chats start in the default folder.</p>
 
-  <form class="subform" id="model-form" autocomplete="off">
-    <h3>Default model</h3>
+    <ul id="workspace-saved" class="list" aria-label="Saved folders"></ul>
+
+    <h3>Add a folder</h3>
+    <form id="workspace-open" class="row">
+      <button type="button" id="workspace-up" title="Parent folder">&uarr; Up</button>
+      <input id="workspace-path" aria-label="Folder path" placeholder="/home/you/project" />
+      <button>Go</button>
+    </form>
+
+    <ul id="workspace-entries" class="list" aria-label="Folder contents"></ul>
+
+    <div class="actions">
+      <p class="status" role="status"></p>
+      <button id="workspace-add" class="primary" disabled>Add this folder</button>
+    </div>
+  </section>
+
+  <form class="subform block" id="model-form" autocomplete="off">
+    <h2>Default model</h2>
+    <p class="hint">Which model new chats start with. Suggestions come from the default provider.</p>
     <div class="row">
       <span id="model-dropdown"></span>
       <button type="button" data-revert>Revert</button>
       <button class="primary" disabled>Save</button>
     </div>
-    <p class="hint">Suggestions come from the default provider. New chats start on this model.</p>
     <p class="status" role="status"></p>
   </form>
 
-  <form class="subform" id="agent-form">
-    <h3>Behaviour</h3>
+  <form class="subform block" id="agent-form">
+    <h2>Behaviour</h2>
+    <p class="hint">The main agent's name, description and instructions.</p>
 
     <label class="field">
       Name

@@ -720,11 +720,13 @@ input.dd-trigger + .dd-caret {
 }
 
 .list .file,
-.list .empty-row {
+.list .empty-row,
+.cards .empty-row {
   color: var(--text-dim);
 }
 
-.list .empty-row {
+.list .empty-row,
+.cards .empty-row {
   padding: 4px 8px;
 }
 
@@ -796,7 +798,8 @@ input.dd-trigger + .dd-caret {
   color: var(--text-dim);
 }
 
-.tool-row .badge {
+.tool-row .badge,
+.plugin-head .badge {
   margin-left: 0;
 }
 
@@ -805,8 +808,42 @@ input.dd-trigger + .dd-caret {
   color: var(--text-dim);
 }
 
-.tool-row a {
+.plugin-head a {
   color: var(--signal);
+}
+
+/* The settings tabs are stacks of blocks, a rule between them. */
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.block + .block {
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+/* One plugin: its name, hooks and pages on a line, its tools beneath. */
+.plugin-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.plugin-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.plugin-card .list {
+  max-height: none;
+  border: 0;
 }
 
 /* A provider's model checklist, folded into its card. */
