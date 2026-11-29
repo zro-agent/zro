@@ -3,7 +3,7 @@
     <h2>Providers</h2>
     <button type="button" id="provider-add" class="primary">Add provider</button>
   </div>
-  <p class="hint">The OpenAI-compatible endpoints you can chat with. New chats start on the default one. Open a provider's Models to choose which of its models the chat picker offers; a chat keeps its own model even when it is hidden.</p>
+  <p class="hint">The model providers you can chat with: any OpenAI-compatible endpoint, a hosted API, a local server, or a subscription you sign in to. New chats start on the default one. Open a provider's Models to choose which of its models the chat picker offers; a chat keeps its own model even when it is hidden.</p>
 
   <form class="subform" id="provider-form" autocomplete="off" hidden>
     <h3 id="provider-form-title"></h3>
@@ -13,12 +13,19 @@
       <input id="provider-name" type="text" required maxlength="60" placeholder="OpenAI" />
     </label>
 
-    <label class="field">
-      Endpoint
-      <input id="provider-url" type="url" required placeholder="https://api.openai.com/v1" />
-    </label>
-
     <div class="field">
+      <span id="provider-kind-label">Kind</span>
+      <div id="provider-kind"></div>
+      <span id="kind-hint" class="hint"></span>
+    </div>
+
+    <div class="field" id="provider-url-field">
+      <label for="provider-url">Endpoint</label>
+      <input id="provider-url" type="url" aria-describedby="url-hint" />
+      <span id="url-hint" class="hint"></span>
+    </div>
+
+    <div class="field" id="provider-key-field">
       <label for="provider-key">API key</label>
       <div class="row">
         <input id="provider-key" type="password" autocomplete="new-password" aria-describedby="key-hint" />
@@ -27,7 +34,9 @@
       <span id="key-hint" class="hint"></span>
     </div>
 
-    <div class="row">
+    <p id="provider-oauth-note" class="hint" hidden>Sign in with your subscription after adding.</p>
+
+    <div class="row" id="provider-fetch">
       <button type="button" id="refresh-models">Fetch models</button>
       <span id="model-hint" class="hint" role="status"></span>
     </div>
@@ -44,6 +53,23 @@
     <p class="status" role="status"></p>
   </div>
 
+  <template id="login-template">
+    <div class="login-panel" role="group" aria-label="Sign in">
+      <p class="hint login-wait"><span class="spinner" data-spinner aria-hidden="true"></span><span data-text role="status"></span></p>
+      <div class="login-code" data-code hidden>
+        <a data-link target="_blank" rel="noopener">Open the sign-in page</a>
+        <div class="row">
+          <code data-user-code></code>
+          <button type="button" data-copy>Copy</button>
+        </div>
+      </div>
+      <div class="actions">
+        <button type="button" data-retry hidden>Try again</button>
+        <button type="button" data-cancel>Cancel</button>
+      </div>
+    </div>
+  </template>
+
   <template id="model-template">
     <details class="provider-models">
       <summary data-summary>Models</summary>
@@ -54,6 +80,10 @@
           <button type="button" data-none>Deselect all</button>
         </div>
         <ul class="list model-checks" data-list aria-label="Models"></ul>
+        <div class="row" data-add-row hidden>
+          <input type="text" data-add-name aria-label="Model name" placeholder="Model name" />
+          <button type="button" data-add>Add model</button>
+        </div>
         <div class="actions">
           <p class="status" role="status"></p>
           <button type="button" data-revert>Revert</button>

@@ -785,6 +785,7 @@ input.dd-trigger + .dd-caret {
   color: var(--signal);
   font-size: 11px;
   font-weight: normal;
+  white-space: nowrap;
 }
 
 .list .folder-row button {
@@ -880,6 +881,70 @@ input.dd-trigger + .dd-caret {
 
 .provider-models .row > input {
   min-width: 12em;
+}
+
+/* Sign-in under way on a subscription provider's card. */
+.login-panel {
+  flex: 1 1 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.login-wait {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.login-code {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.login-code a {
+  color: var(--signal);
+  overflow-wrap: anywhere;
+}
+
+.login-code code {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-input);
+  font-size: 20px;
+  letter-spacing: 0.12em;
+  text-align: center;
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+
+.spinner {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--line);
+  border-top-color: var(--signal);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
 }
 
 /* Inline forms in the providers tab: a quiet box under the list. */

@@ -116,17 +116,32 @@ const zroSettings = (() => {
     const nameInput = $("provider-name");
     const urlInput = $("provider-url");
     const keyInput = $("provider-key");
+    const urlField = $("provider-url-field");
+    const keyField = $("provider-key-field");
     const fetchButton = $("refresh-models");
     const modelHint = $("model-hint");
     const modelTemplate = $("model-template");
+    const loginTemplate = $("login-template");
     const modelSections = new Map(); // provider id -> its checklist, kept across list reloads
+    const logins = new Map(); // provider id -> its sign-in panel
+    const DEFAULT_KIND = { id: "openai-compatible", label: "OpenAI-compatible", auth: "api_key", base_url: "required", can_list_models: true };
+    const KIND_GROUPS = { api_key: "API key", none: "Local", oauth: "Subscription (sign in)" };
+    let kinds = [];
+    let kind = DEFAULT_KIND; // what the form is showing
     let providers = [];
     let editing = null; // id of the provider in the form, or null when adding
+
+    const kindOf = (provider) => kinds.find((k) => k.id === provider.kind) ?? { ...DEFAULT_KIND, id: provider.kind, label: provider.kind, auth: provider.auth };
 
     // Shows a new provider list and keeps each provider's checklist (and unsaved ticks) with it.
     function showProviders(next) {
       providers = next;
-      for (const id of modelSections.keys()) if (!providers.some((p) => p.id === id)) modelSections.delete(id);
+      for (const id of [...modelSections.keys(), ...logins.keys()]) {
+        if (providers.some((p) => p.id === id)) continue;
+        modelSections.delete(id);
+        logins.get(id)?.stop();
+        logins.delete(id);
+      }
       providerList.replaceChildren(...providers.map(providerRow));
       void suggestModels();
     }
@@ -138,14 +153,25 @@ const zroSettings = (() => {
       info.className = "folder-info";
       const name = document.createElement("strong");
       name.textContent = provider.name;
+      name.append(badge(kindOf(provider).label, "", true));
       if (provider.default) name.append(badge("default"));
-      const url = document.createElement("span");
-      url.textContent = provider.base_url;
-      const key = document.createElement("span");
-      key.textContent = provider.api_key ? `Key ${provider.api_key}` : "No key";
-      info.append(name, url, key);
+      if (provider.auth === "oauth") name.append(badge(provider.signed_in ? "signed in" : "signed out", "", !provider.signed_in));
+      info.append(name);
+      for (const detail of [provider.base_url, provider.auth === "api_key" && (provider.api_key ? `Key ${provider.api_key}` : "No key")]) {
+        if (!detail) continue;
+        const line = document.createElement("span");
+        line.textContent = detail;
+        info.append(line);
+      }
       const actions = document.createElement("div");
       actions.className = "card-actions";
+      if (provider.auth === "oauth") {
+        actions.append(
+          provider.signed_in
+            ? actionButton("Sign out", () => changeProviders(async () => (await api.logoutProvider(provider.id), api.providers()), "Signed out."))
+            : actionButton("Sign in", () => loginFor(provider).start()),
+        );
+      }
       actions.append(actionButton("Edit", () => openForm(provider)));
       if (!provider.default) {
         actions.append(actionButton("Make default", () => changeProviders(() => api.makeDefaultProvider(provider.id), "Default provider updated.")));
@@ -153,8 +179,87 @@ const zroSettings = (() => {
       const remove = actionButton("Remove", () => removeProvider(provider));
       remove.disabled = providers.length < 2;
       actions.append(remove);
-      item.append(info, actions, modelsFor(provider));
+      item.append(info, actions, loginFor(provider).element, modelsFor(provider));
       return item;
+    }
+
+    // The sign-in panel of an oauth provider's card: it asks for a device code, shows it, and polls until
+    // the user approves it in a browser. Cancel only stops watching; an existing sign-in is kept.
+    function loginFor({ id, name }) {
+      if (logins.has(id)) return logins.get(id);
+      const element = loginTemplate.content.firstElementChild.cloneNode(true);
+      element.hidden = true;
+      const part = (key) => element.querySelector(`[data-${key}]`);
+      let timer = null;
+      let run = 0; // a newer run (or stop) makes older replies and timers do nothing
+
+      const stop = () => {
+        run++;
+        clearTimeout(timer);
+      };
+      const close = () => {
+        stop();
+        element.hidden = true;
+      };
+
+      function render({ state, verification_uri: link, user_code: code, error }) {
+        const failed = state === "failed" || state === "signed_out";
+        part("code").hidden = !code || failed;
+        part("user-code").textContent = code ?? "";
+        part("copy").textContent = "Copy";
+        if (link) part("link").href = link;
+        part("link").hidden = !link;
+        part("retry").hidden = !failed;
+        part("spinner").hidden = failed;
+        part("text").classList.toggle("error", failed);
+        part("text").textContent = failed
+          ? `Sign-in failed: ${error || "it did not finish"}.`
+          : code
+            ? "Waiting for you to approve in the browser…"
+            : "Starting sign-in…";
+      }
+
+      function handle(reply, mine) {
+        if (reply.state === "signed_in") {
+          close();
+          void changeProviders(() => api.providers(), `Signed in to ${name}.`);
+          return;
+        }
+        render(reply);
+        if (reply.state === "failed" || reply.state === "signed_out") return;
+        timer = setTimeout(async () => {
+          // The panel lives as long as the Providers tab is on screen.
+          if (mine !== run) return;
+          if (root.hidden || $("section-provider").hidden) return close();
+          const next = await api.loginStatus(id).catch((error) => ({ state: "failed", error: error.message }));
+          if (mine === run) handle(next, mine);
+        }, 2000);
+      }
+
+      async function start() {
+        stop();
+        const mine = run;
+        element.hidden = false;
+        render({ state: "pending" });
+        const reply = await api.loginProvider(id).catch((error) => ({ state: "failed", error: error.message }));
+        if (mine === run) handle(reply, mine);
+      }
+
+      part("retry").addEventListener("click", start);
+      part("cancel").addEventListener("click", close);
+      part("copy").addEventListener("click", async () => {
+        const code = part("user-code");
+        try {
+          await navigator.clipboard.writeText(code.textContent);
+          part("copy").textContent = "Copied";
+        } catch {
+          getSelection().selectAllChildren(code); // no clipboard here: leave it selected to copy by hand
+        }
+      });
+
+      const login = { element, start, stop };
+      logins.set(id, login);
+      return login;
     }
 
     // Applies one change to the provider list, then tells the chat view to reload its providers.
@@ -173,19 +278,58 @@ const zroSettings = (() => {
       void changeProviders(() => api.removeProvider(id), "Provider removed.");
     }
 
+    const kindSelect = zroDropdown.create({
+      label: "Kind",
+      onChange: (id) => {
+        urlInput.value = "";
+        applyKind(kinds.find((k) => k.id === id) ?? DEFAULT_KIND);
+      },
+    });
+    $("provider-kind").append(kindSelect.element);
+
+    // Kinds in groups: OpenAI-compatible first, then by how they sign in.
+    function kindOptions() {
+      const list = kinds.length ? kinds : [DEFAULT_KIND];
+      const groups = [["OpenAI-compatible", list.filter((k) => k.id === DEFAULT_KIND.id)]];
+      for (const [auth, group] of Object.entries(KIND_GROUPS)) groups.push([group, list.filter((k) => k.id !== DEFAULT_KIND.id && k.auth === auth)]);
+      return groups.filter(([, items]) => items.length).map(([group, items]) => ({ group, options: items.map((k) => ({ value: k.id, label: k.label })) }));
+    }
+
+    // The form asks only for what the kind uses.
+    function applyKind(next) {
+      kind = next;
+      const saved = providers.find((p) => p.id === editing);
+      urlField.hidden = kind.base_url === "fixed";
+      urlInput.required = kind.base_url === "required";
+      urlInput.placeholder = kind.base_url_default || "https://api.example.com/v1";
+      $("url-hint").textContent =
+        kind.base_url === "required" ? "Required." : kind.base_url_default ? `Optional, default ${kind.base_url_default}.` : "Optional.";
+      keyField.hidden = kind.auth !== "api_key";
+      $("provider-oauth-note").hidden = kind.auth !== "oauth";
+      $("kind-hint").textContent = kind.hint ?? "";
+      $("key-hint").textContent = saved
+        ? saved.api_key
+          ? `Saved key ${saved.api_key}. Leave blank to keep it.`
+          : "No key saved yet."
+        : kind.id === DEFAULT_KIND.id
+          ? "Optional for local endpoints."
+          : "From your account with this provider.";
+      // Probing a new provider asks the default one, so only the generic kind can fetch before it is saved.
+      $("provider-fetch").hidden = !kind.can_list_models || (!saved && kind.id !== DEFAULT_KIND.id);
+      modelHint.textContent = "";
+    }
+
     function openForm(provider = null) {
       editing = provider?.id ?? null;
       providerForm.reset();
       $("provider-form-title").textContent = provider ? `Edit ${provider.name}` : "Add provider";
       nameInput.value = provider?.name ?? "";
       urlInput.value = provider?.base_url ?? "";
-      $("key-hint").textContent = !provider
-        ? "Optional for local endpoints."
-        : provider.api_key
-          ? `Saved key ${provider.api_key}. Leave blank to keep it.`
-          : "No key saved yet.";
+      kindSelect.setOptions(kindOptions());
+      kindSelect.setValue(provider?.kind ?? DEFAULT_KIND.id);
+      kindSelect.setDisabled(Boolean(provider)); // a provider's kind never changes
+      applyKind(provider ? kindOf(provider) : kinds.find((k) => k.id === DEFAULT_KIND.id) ?? DEFAULT_KIND);
       setKeyShown(false);
-      modelHint.textContent = "";
       say(providerForm, "");
       providerForm.hidden = false;
       nameInput.focus();
@@ -210,8 +354,10 @@ const zroSettings = (() => {
     providerForm.addEventListener("submit", async (event) => {
       event.preventDefault();
       // The server only ever returns a masked key; a blank field means "keep the saved one".
-      const body = { name: nameInput.value.trim(), base_url: urlInput.value.trim() };
-      if (keyInput.value) body.api_key = keyInput.value;
+      const body = { name: nameInput.value.trim() };
+      if (editing === null) body.kind = kind.id;
+      if (!urlField.hidden) body.base_url = urlInput.value.trim();
+      if (!keyField.hidden && keyInput.value) body.api_key = keyInput.value;
       say(providerForm, "Saving…");
       try {
         showProviders(await (editing === null ? api.addProvider(body) : api.saveProvider(editing, body)));
@@ -225,9 +371,9 @@ const zroSettings = (() => {
 
     fetchButton.addEventListener("click", async () => {
       if (!urlInput.reportValidity()) return;
-      const request = { provider_url: urlInput.value.trim() };
+      const request = { provider_url: urlField.hidden ? "" : urlInput.value.trim() };
       if (editing !== null) request.provider = editing; // lets the server use the saved key
-      if (keyInput.value) request.api_key = keyInput.value;
+      if (!keyField.hidden && keyInput.value) request.api_key = keyInput.value;
       fetchButton.disabled = true;
       modelHint.classList.remove("error");
       modelHint.textContent = "Fetching models…";
@@ -280,16 +426,18 @@ const zroSettings = (() => {
         save.disabled = !isDirty();
       }
 
-      function modelRow(name) {
+      const canList = () => kindOf(provider).can_list_models;
+
+      function modelRow(name, checked = saved.has(name)) {
         const item = document.createElement("li");
         const label = document.createElement("label");
         const box = document.createElement("input");
         box.type = "checkbox";
         box.name = "model";
         box.value = name;
-        box.checked = saved.has(name);
+        box.checked = checked;
         label.append(box, name);
-        if (!listed.includes(name)) label.append(badge("not listed", "The provider no longer lists this model.", true));
+        if (canList() && !listed.includes(name)) label.append(badge("not listed", "The provider no longer lists this model.", true));
         item.append(label);
         return item;
       }
@@ -297,7 +445,14 @@ const zroSettings = (() => {
       // Shows the server's choice for this provider: null means every listed model.
       function show(shown) {
         saved = new Set(shown ?? listed);
-        fillList(list, modelNames(listed, shown).map(modelRow), "No models found. The provider may be unreachable or need a key.");
+        fillList(
+          list,
+          modelNames(listed, shown).map((name) => modelRow(name)),
+          canList()
+            ? "No models found. The provider may be unreachable or need a key."
+            : "This provider cannot list models: add the model names you want.",
+        );
+        part("add-row").hidden = listed.length > 0;
         part("filter").value = "";
         sync();
       }
@@ -332,6 +487,27 @@ const zroSettings = (() => {
       part("filter").addEventListener("input", () => {
         const needle = part("filter").value.trim().toLowerCase();
         for (const box of boxes()) box.closest("li").hidden = !box.value.toLowerCase().includes(needle);
+      });
+      // Typed names (for providers that cannot list models) join the checklist, ticked.
+      function addCustom() {
+        const input = part("add-name");
+        const name = input.value.trim();
+        if (!name) return;
+        const box = boxes().find((b) => b.value === name);
+        if (box) box.checked = true;
+        else {
+          list.querySelector(".empty-row")?.remove();
+          list.append(modelRow(name, true));
+        }
+        input.value = "";
+        say(form, "");
+        sync();
+      }
+      part("add").addEventListener("click", addCustom);
+      part("add-name").addEventListener("keydown", (event) => {
+        if (event.key !== "Enter") return;
+        event.preventDefault(); // Enter adds the name; it must not save the form
+        addCustom();
       });
       part("all").addEventListener("click", () => setVisible(true));
       part("none").addEventListener("click", () => setVisible(false));
@@ -597,7 +773,10 @@ const zroSettings = (() => {
       root,
       async show() {
         await Promise.all([
-          attempt(providerBar, async () => showProviders(await api.providers())),
+          attempt(providerBar, async () => {
+            kinds = await api.providerKinds().catch(() => kinds);
+            showProviders(await api.providers());
+          }),
           attempt(modelForm, async () => model.fill(await api.config())),
           attempt(workspace, async () => showFolders(await api.workspaces())),
           attempt(agentForm, async () => agent.fill(await api.mainAgent())),

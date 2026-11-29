@@ -183,10 +183,14 @@ const zroChat = (() => {
       modelSelect.setOptions(
         providers.map((p) => {
           // shown_models null offers everything the provider lists; the chat's own model stays regardless.
-          const names = (modelLists[p.id] ?? []).filter((m) => !Array.isArray(p.shown_models) || p.shown_models.includes(m));
+          const listed = modelLists[p.id] ?? [];
+          // A provider that lists nothing offers the names its owner typed in.
+          const names = listed.length
+            ? listed.filter((m) => !Array.isArray(p.shown_models) || p.shown_models.includes(m))
+            : (p.shown_models ?? []);
           const shown = p.id === now.provider && now.model && !names.includes(now.model) ? [...names, now.model] : names;
           return {
-            group: p.default ? `${p.name} (default)` : p.name,
+            group: p.name + (p.default ? " (default)" : "") + (p.auth === "oauth" && !p.signed_in ? " (signed out)" : ""),
             options: shown.length ? shown.map((m) => ({ value: modelValue(p.id, m), label: m })) : [NO_MODELS],
           };
         }),
