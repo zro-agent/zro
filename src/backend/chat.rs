@@ -16,22 +16,16 @@ use rig_core::{
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Arc};
 use serde_json::json;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock, mpsc::UnboundedReceiver};
 use uuid::Uuid;
 
 /// A recorded tool call sits in the transcript as its own row, so reloads keep it.
 pub const TOOL_ROLE: &str = "tool";
 
-/// Moves the calls the model has made so far into `calls`, announcing each on the turn.
-fn drain_calls(
-    made: &std::sync::mpsc::Receiver<ToolCallRecord>,
-    calls: &mut Vec<ToolCallRecord>,
-    turn: &Turn,
-) {
-    for call in made.try_iter() {
-        turn.push("tool", serde_json::to_value(&call).unwrap_or_default());
-        calls.push(call);
-    }
+/// Announces a call the model has made on the turn and keeps it for saving.
+fn announce(call: ToolCallRecord, calls: &mut Vec<ToolCallRecord>, turn: &Turn) {
+    turn.push("tool", serde_json::to_value(&call).unwrap_or_default());
+    calls.push(call);
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,12 +102,12 @@ impl ChatSession {
         extensions: &Extensions,
     ) -> Result<(
         WasmBoxedStream<'static, Result<String, String>>,
-        std::sync::mpsc::Receiver<ToolCallRecord>,
+        UnboundedReceiver<ToolCallRecord>,
     )> {
         self.select_model(model_name, extensions);
         self.cancel
             .store(false, std::sync::atomic::Ordering::Relaxed);
-        let (calls, made) = std::sync::mpsc::channel();
+        let (calls, made) = tokio::sync::mpsc::unbounded_channel();
         let deltas = self
             .agent
             .respond_stream(&self.history(content), calls)
@@ -485,30 +479,40 @@ impl ChatManager {
         let extensions = self.extensions().await;
         // Plugins may rewrite the message for the model; history keeps what the user typed.
         let prompt = extensions.before_turn(content).await.map_err(|reason| anyhow!(reason))?;
-        let (mut deltas, made) = {
+        let (mut deltas, mut made) = {
             let mut session = session.lock().await;
             let provider = pick_provider(providers, provider_id, &session.provider.id)?;
             session.apply_settings(provider, settings, &extensions);
             session.send_message_stream(&prompt, model_name, &extensions).await?
         };
         let (mut reply, mut calls, mut error) = (String::new(), Vec::new(), None);
-        while let Some(delta) = deltas.next().await {
-            // Tool calls are announced before the text that follows them.
-            drain_calls(&made, &mut calls, turn);
+        loop {
+            // A call is announced the moment it is made, ahead of any text that follows.
+            let delta = tokio::select! {
+                biased;
+                Some(call) = made.recv() => {
+                    announce(call, &mut calls, turn);
+                    continue;
+                }
+                delta = deltas.next() => delta,
+            };
             match delta {
-                Ok(text) => {
+                None => break,
+                Some(Ok(text)) => {
                     reply.push_str(&text);
                     turn.push("delta", json!(text));
                 }
-                Err(message) => {
+                Some(Err(message)) => {
                     error = Some(message);
                     break;
                 }
             }
         }
-        // Dropping the stream closes the agent's sender, so nothing arrives after this.
+        // Dropping the stream closes the agent's sender, so what is left is all there is.
         drop(deltas);
-        drain_calls(&made, &mut calls, turn);
+        while let Ok(call) = made.try_recv() {
+            announce(call, &mut calls, turn);
+        }
         Ok((reply, calls, error))
     }
 

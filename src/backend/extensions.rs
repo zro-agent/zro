@@ -782,7 +782,7 @@ for line in sys.stdin:
             &extensions,
         );
 
-        let (calls, made) = std::sync::mpsc::channel();
+        let (calls, mut made) = tokio::sync::mpsc::unbounded_channel();
         let messages = [rig_core::completion::Message::user("go")];
         let mut stream = agent.respond_stream(&messages, calls).await.unwrap();
         let mut reply = String::new();
@@ -790,7 +790,10 @@ for line in sys.stdin:
             reply.push_str(&delta.unwrap());
         }
         assert_eq!(reply, "done");
-        let calls: Vec<_> = made.try_iter().collect();
+        let mut calls = Vec::new();
+        while let Ok(call) = made.try_recv() {
+            calls.push(call);
+        }
         assert_eq!(calls.len(), 2, "both calls were made: {calls:?}");
 
         // The hook let `echo` through and the plugin tool ran for real.
@@ -910,7 +913,7 @@ for line in sys.stdin:
             Arc::new(AtomicBool::new(false)),
             &extensions,
         );
-        let (calls, made) = std::sync::mpsc::channel();
+        let (calls, mut made) = tokio::sync::mpsc::unbounded_channel();
         let messages = [rig_core::completion::Message::user("go")];
         let mut stream = agent.respond_stream(&messages, calls).await.unwrap();
         while let Some(delta) = stream.next().await {
@@ -918,7 +921,10 @@ for line in sys.stdin:
         }
 
         // The transcript names the real tools, not `use_tool`.
-        let names: Vec<_> = made.try_iter().map(|call| call.name).collect();
+        let mut names = Vec::new();
+        while let Ok(call) = made.try_recv() {
+            names.push(call.name);
+        }
         assert_eq!(names, ["tool_search", "alpha_secret", "blocked_tool", "missing"]);
 
         let requests = model.requests();
@@ -931,6 +937,57 @@ for line in sys.stdin:
         assert!(seen.contains("the secret is plum"), "use_tool ran it: {seen}");
         assert!(seen.contains("not today"), "the hook saw the inner tool and blocked it: {seen}");
         assert!(seen.contains("tool_search"), "an unknown name points back to the search: {seen}");
+    }
+
+    /// Cancelling stops a turn that is waiting on a slow tool, and the call is still announced
+    /// as soon as it is made.
+    #[tokio::test]
+    async fn cancel_interrupts_a_slow_tool() {
+        use crate::backend::agent::MainAgent;
+        use futures::StreamExt;
+        use rig_agent::test_utils::{MockCompletionModel, MockStreamEvent};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = folder(&[(
+            "plugin.py",
+            r#"
+import json, sys, time
+for line in sys.stdin:
+    message = json.loads(line)
+    if message["type"] == "init":
+        reply = {"name": "slow", "tools": [{"name": "nap"}]}
+    else:
+        time.sleep(5)
+        reply = {"result": "rested"}
+    print(json.dumps(reply), flush=True)
+"#,
+        )]);
+        let extensions = Extensions::new(vec![Arc::new(Extension::start(dir.path().to_path_buf()).await.unwrap())]);
+        let done = || MockStreamEvent::final_response(rig_core::completion::Usage::default());
+        let model = MockCompletionModel::from_stream_turns([
+            vec![MockStreamEvent::tool_call("c1", "nap", json!({})), done()],
+            vec![MockStreamEvent::text("never"), done()],
+        ]);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let agent = MainAgent::with_extensions(
+            model,
+            &crate::backend::agent::AgentSettings::default(),
+            None,
+            cancel.clone(),
+            &extensions,
+        );
+        let (calls, mut made) = tokio::sync::mpsc::unbounded_channel();
+        let messages = [rig_core::completion::Message::user("go")];
+        let mut stream = agent.respond_stream(&messages, calls).await.unwrap();
+
+        let started = std::time::Instant::now();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            cancel.store(true, Ordering::Relaxed);
+        });
+        while stream.next().await.is_some() {}
+        assert!(started.elapsed() < Duration::from_secs(3), "stopped in {:?}", started.elapsed());
+        assert_eq!(made.try_recv().unwrap().name, "nap");
     }
 
     /// With nothing deferred, the model is offered no search tools at all.

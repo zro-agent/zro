@@ -24,8 +24,8 @@ use serde_json::Value;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
-    mpsc::Sender,
 };
+use tokio::sync::mpsc::UnboundedSender;
 
 use crate::backend::{
     extensions::{Extensions, USE_TOOL},
@@ -268,7 +268,7 @@ impl MainAgent {
     pub fn respond_stream<'a>(
         &'a self,
         messages: &'a [Message],
-        calls: Sender<ToolCallRecord>,
+        calls: UnboundedSender<ToolCallRecord>,
     ) -> BoxFuture<'a, Result<WasmBoxedStream<'static, Result<String, String>>>> {
         Box::pin(async move {
             let (prompt, history) = messages
@@ -283,11 +283,14 @@ impl MainAgent {
                 .stream();
             let cancel = self.cancel.clone();
             let items = stream! {
-                while let Some(item) = stream.next().await {
-                    // Dropping the stream is the only way to stop a run mid-flight.
-                    if cancel.load(Ordering::Relaxed) {
-                        return;
-                    }
+                loop {
+                    // Dropping the stream is the only way to stop a run mid-flight. Waiting on
+                    // the flag as well as the next item stops a long tool call, not just text.
+                    let item = tokio::select! {
+                        item = stream.next() => item,
+                        () = cancelled(&cancel) => return,
+                    };
+                    let Some(item) = item else { break };
                     match item {
                         Ok(MultiTurnStreamItem::StreamAssistantItem(
                             Item::Event(StreamEvent::Text { text, .. }),
@@ -309,6 +312,13 @@ impl MainAgent {
         })
     }
 
+}
+
+/// Resolves once a cancel request has been made, checking a few times a second.
+async fn cancelled(flag: &AtomicBool) {
+    while !flag.load(Ordering::Relaxed) {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }
 
 /// Built-in tools when there is a folder to work in, plus the plugins' tools. A plugin
@@ -372,7 +382,7 @@ mod tests {
             Message::user("current question"),
         ];
 
-        let (calls, made) = std::sync::mpsc::channel();
+        let (calls, mut made) = tokio::sync::mpsc::unbounded_channel();
         let mut stream = agent.respond_stream(&messages, calls).await.unwrap();
         let mut deltas = String::new();
         while let Some(delta) = stream.next().await {
@@ -380,7 +390,7 @@ mod tests {
         }
         assert_eq!(deltas, "answer");
         assert!(
-            made.try_iter().collect::<Vec<_>>().is_empty(),
+            made.try_recv().is_err(),
             "no tools were called"
         );
 
