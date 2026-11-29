@@ -189,8 +189,12 @@ pub struct ToolCallRecord {
     pub args: String,
 }
 
-const DEFAULT_MAIN_PREAMBLE: &str =
-    "You are the main agent for zro. Help the user with their requests and answer clearly.";
+const DEFAULT_MAIN_PREAMBLE: &str = "\
+You are zro, an agent that helps the user get things done by reading, writing and editing files \
+and running commands in their workspace folder. Look before you change anything, make the \
+smallest change that solves the task, and say plainly what you did and what you could not check. \
+Ask when a request is unclear or would destroy something. \
+You can be extended with plugins; to build one, read docs/building-extensions.md in the zrocore project.";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentSettings {
@@ -202,8 +206,8 @@ pub struct AgentSettings {
 impl Default for AgentSettings {
     fn default() -> Self {
         Self {
-            name: "Main agent".into(),
-            description: "General-purpose agent for the user's chat.".into(),
+            name: "zro".into(),
+            description: "Helps with files and commands in the chosen workspace.".into(),
             instructions: DEFAULT_MAIN_PREAMBLE.into(),
         }
     }
