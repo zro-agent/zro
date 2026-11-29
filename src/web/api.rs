@@ -589,6 +589,8 @@ pub(super) struct ProviderView {
     api_key: String,
     /// New chats use the default provider.
     default: bool,
+    /// The models the chat picker offers; `null` means every model the provider lists.
+    shown_models: Option<Vec<String>>,
 }
 
 fn providers_of(config: &AppConfig) -> Json<Vec<ProviderView>> {
@@ -604,6 +606,7 @@ fn providers_of(config: &AppConfig) -> Json<Vec<ProviderView>> {
                 base_url: provider.base_url.clone(),
                 api_key: mask_key(&provider.api_key),
                 default: at == 0,
+                shown_models: provider.shown_models.clone(),
             })
             .collect(),
     )
@@ -683,4 +686,20 @@ pub(super) async fn plugin_rpc(
         Ok(result) => Ok(Json(result)),
         Err(error) => Err((StatusCode::BAD_REQUEST, error.to_string())),
     }
+}
+
+#[derive(Deserialize)]
+pub(super) struct ShownModelsBody {
+    /// The models to offer; `null` offers every model the provider lists.
+    models: Option<Vec<String>>,
+}
+
+pub(super) async fn put_shown_models(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(body): Json<ShownModelsBody>,
+) -> Result<Json<Vec<ProviderView>>, (StatusCode, String)> {
+    let mut config = state.config.write().await;
+    config.set_shown_models(&id, body.models).map_err(bad_request)?;
+    save_providers(&state, &config)
 }

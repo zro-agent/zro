@@ -29,6 +29,10 @@ const zroApi = (() => {
     addProvider: (body) => request("/api/providers", { method: "POST", body: JSON.stringify(body) }),
     saveProvider: (id, body) =>
       request(`/api/providers/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body) }),
+    // Which of a provider's models the chat picker offers: an array, or null for all of them.
+    // Providers carry it as `shown_models`.
+    setShownModels: (id, models) =>
+      request(`/api/providers/${encodeURIComponent(id)}/shown-models`, { method: "PUT", body: JSON.stringify({ models }) }),
     removeProvider: (id) => request(`/api/providers/${encodeURIComponent(id)}`, { method: "DELETE" }),
     makeDefaultProvider: (id) =>
       request(`/api/providers/${encodeURIComponent(id)}/default`, { method: "POST" }),

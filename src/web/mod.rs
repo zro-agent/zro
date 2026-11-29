@@ -41,6 +41,7 @@ pub fn create_router(state: AppState) -> Router {
             put(api::put_provider).delete(api::delete_provider),
         )
         .route("/api/providers/:id/default", post(api::default_provider))
+        .route("/api/providers/:id/shown-models", put(api::put_shown_models))
         .route("/api/config", get(api::get_config))
         .route("/api/config", post(api::update_config))
         .route("/api/workspace", get(api::list_workspace))
@@ -290,6 +291,13 @@ mod tests {
 
         let (_, list) = call(&app, "POST", "/api/providers/my-local/default", json!(null)).await;
         assert_eq!((list[0]["id"].clone(), list[0]["default"].clone()), (json!("my-local"), json!(true)));
+
+        // Which models the picker offers: a list, or `null` for all.
+        let (_, list) = call(&app, "PUT", "/api/providers/my-local/shown-models", json!({"models": ["m1", "m2"]})).await;
+        assert_eq!(list[0]["shown_models"], json!(["m1", "m2"]));
+        let (_, list) = call(&app, "PUT", "/api/providers/my-local/shown-models", json!({"models": null})).await;
+        assert_eq!(list[0]["shown_models"], json!(null));
+        assert_eq!(call(&app, "PUT", "/api/providers/nope/shown-models", json!({"models": []})).await.0, StatusCode::BAD_REQUEST);
 
         // A chat can be started on a provider by id; an unknown one is refused.
         let (_, created) = call(&app, "POST", "/api/session", json!({"provider": "default"})).await;

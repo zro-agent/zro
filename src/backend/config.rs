@@ -104,6 +104,25 @@ impl AppConfig {
         Ok(())
     }
 
+    /// Chooses which of a provider's models the chat picker offers; `None` offers them all.
+    pub fn set_shown_models(&mut self, id: &str, models: Option<Vec<String>>) -> Result<()> {
+        let provider = self
+            .providers
+            .iter_mut()
+            .find(|provider| provider.id == id)
+            .ok_or_else(|| anyhow::anyhow!("Unknown provider: {id}"))?;
+        provider.shown_models = models.map(|models| {
+            let mut kept: Vec<String> = Vec::new();
+            for model in models.into_iter().map(|model| model.trim().to_string()).filter(|model| !model.is_empty()) {
+                if !kept.contains(&model) {
+                    kept.push(model);
+                }
+            }
+            kept
+        });
+        Ok(())
+    }
+
     /// Removes a provider. The last one stays: chats always need somewhere to go.
     pub fn remove_provider(&mut self, id: &str) -> Result<()> {
         self.provider_named(Some(id))?;
@@ -192,6 +211,7 @@ impl AppConfig {
                         kind: crate::backend::provider::OPENAI_COMPATIBLE.into(),
                         base_url: legacy.provider_url,
                         api_key: legacy.openai_api_key,
+                        shown_models: None,
                     }]),
                 );
                 object.insert("model".into(), serde_json::json!(legacy.openai_model));
@@ -352,5 +372,17 @@ mod tests {
             config.remove_provider(id).unwrap();
         }
         assert!(config.remove_provider(&rest[rest.len() - 1]).is_err(), "the last one stays");
+    }
+
+    #[test]
+    fn shown_models_are_cleaned_and_can_be_reset_to_all() {
+        let mut config = AppConfig::default();
+        config.set_shown_models("default", Some(vec![" a ".into(), "b".into(), "a".into(), "".into()])).unwrap();
+        assert_eq!(config.provider().unwrap().shown_models, Some(vec!["a".to_string(), "b".to_string()]));
+        config.set_shown_models("default", Some(vec![])).unwrap();
+        assert_eq!(config.provider().unwrap().shown_models, Some(vec![]), "none shown is allowed");
+        config.set_shown_models("default", None).unwrap();
+        assert_eq!(config.provider().unwrap().shown_models, None);
+        assert!(config.set_shown_models("nope", None).is_err());
     }
 }

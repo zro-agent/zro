@@ -17,6 +17,9 @@ pub struct ProviderConfig {
     pub base_url: String,
     #[serde(default)]
     pub api_key: String,
+    /// The models the chat picker offers. `None` offers every model the provider lists.
+    #[serde(default)]
+    pub shown_models: Option<Vec<String>>,
 }
 
 fn default_kind() -> String {
@@ -31,6 +34,7 @@ impl Default for ProviderConfig {
             kind: default_kind(),
             base_url: "https://api.openai.com/v1".to_string(),
             api_key: String::new(),
+            shown_models: None,
         }
     }
 }
