@@ -809,7 +809,21 @@ input.dd-trigger + .dd-caret {
   color: var(--signal);
 }
 
-/* Models tab: one checklist per provider. */
+/* A provider's model checklist, folded into its card. */
+.provider-models {
+  flex: 1 1 100%;
+}
+
+.provider-models summary {
+  cursor: pointer;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+
+.provider-models .subform {
+  margin-top: 8px;
+}
+
 .model-checks label {
   display: flex;
   align-items: center;
@@ -822,12 +836,12 @@ input.dd-trigger + .dd-caret {
   background: var(--bg-input);
 }
 
-.model-provider .row,
-.model-provider .actions {
+.provider-models .row,
+.provider-models .actions {
   flex-wrap: wrap;
 }
 
-.model-provider .row > input {
+.provider-models .row > input {
   min-width: 12em;
 }
 

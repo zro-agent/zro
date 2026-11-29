@@ -1,27 +1,42 @@
-<form class="section" id="section-agent">
-  <h2>Agent instructions</h2>
-  <p class="hint">The main agent every chat starts with.</p>
+<div class="section" id="section-agent">
+  <h2>Agent</h2>
+  <p class="hint">Which model new chats start with, and how the main agent behaves.</p>
 
-  <label class="field">
-    Name
-    <input name="name" required maxlength="80" />
-  </label>
-
-  <label class="field">
-    Description
-    <input name="description" required maxlength="500" />
-  </label>
-
-  <div class="field">
-    <label for="agent-instructions">Instructions</label>
-    <textarea id="agent-instructions" name="instructions" rows="10" required></textarea>
-    <span id="agent-count" class="hint"></span>
-  </div>
-
-  <div class="actions">
+  <form class="subform" id="model-form" autocomplete="off">
+    <h3>Default model</h3>
+    <div class="row">
+      <span id="model-dropdown"></span>
+      <button type="button" data-revert>Revert</button>
+      <button class="primary" disabled>Save</button>
+    </div>
+    <p class="hint">Suggestions come from the default provider. New chats start on this model.</p>
     <p class="status" role="status"></p>
-    <button type="button" id="agent-reset">Reset to defaults</button>
-    <button type="button" data-revert>Revert</button>
-    <button class="primary" disabled>Save</button>
-  </div>
-</form>
+  </form>
+
+  <form class="subform" id="agent-form">
+    <h3>Behaviour</h3>
+
+    <label class="field">
+      Name
+      <input name="name" required maxlength="80" />
+    </label>
+
+    <label class="field">
+      Description
+      <input name="description" required maxlength="500" />
+    </label>
+
+    <div class="field">
+      <label for="agent-instructions">Instructions</label>
+      <textarea id="agent-instructions" name="instructions" rows="10" required></textarea>
+      <span id="agent-count" class="hint"></span>
+    </div>
+
+    <div class="actions">
+      <p class="status" role="status"></p>
+      <button type="button" id="agent-reset">Reset to defaults</button>
+      <button type="button" data-revert>Revert</button>
+      <button class="primary" disabled>Save</button>
+    </div>
+  </form>
+</div>

@@ -3,7 +3,7 @@
     <h2>Providers</h2>
     <button type="button" id="provider-add" class="primary">Add provider</button>
   </div>
-  <p class="hint">The OpenAI-compatible endpoints you can chat with. New chats start on the default one.</p>
+  <p class="hint">The OpenAI-compatible endpoints you can chat with. New chats start on the default one. Open a provider's Models to choose which of its models the chat picker offers; a chat keeps its own model even when it is hidden.</p>
 
   <form class="subform" id="provider-form" autocomplete="off" hidden>
     <h3 id="provider-form-title"></h3>
@@ -44,14 +44,22 @@
     <p class="status" role="status"></p>
   </div>
 
-  <form class="subform" id="model-form" autocomplete="off">
-    <h3>Default model</h3>
-    <div class="row">
-      <span id="model-dropdown"></span>
-      <button type="button" data-revert>Revert</button>
-      <button class="primary" disabled>Save</button>
-    </div>
-    <p class="hint">Suggestions come from the default provider. New chats start on this model.</p>
-    <p class="status" role="status"></p>
-  </form>
+  <template id="model-template">
+    <details class="provider-models">
+      <summary data-summary>Models</summary>
+      <form class="subform" autocomplete="off">
+        <div class="row">
+          <input type="search" data-filter aria-label="Filter models" placeholder="Filter models" />
+          <button type="button" data-all>Select all</button>
+          <button type="button" data-none>Deselect all</button>
+        </div>
+        <ul class="list model-checks" data-list aria-label="Models"></ul>
+        <div class="actions">
+          <p class="status" role="status"></p>
+          <button type="button" data-revert>Revert</button>
+          <button class="primary" disabled>Save</button>
+        </div>
+      </form>
+    </details>
+  </template>
 </div>
