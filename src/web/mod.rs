@@ -492,4 +492,18 @@ for line in sys.stdin:
         assert_eq!(names, ["read", "bash", "edit", "write", "tool_search", "use_tool"]);
         assert!(tools[0]["description"].as_str().unwrap().contains("no folder chosen yet"));
     }
+
+    /// Probing a provider that is not saved yet asks its kind, not the default provider.
+    #[tokio::test]
+    async fn models_can_be_probed_by_kind_before_a_provider_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = test_app(dir.path());
+        // A kind that cannot list models says so; nothing is contacted.
+        let (status, body) = call(&app, "POST", "/api/models", json!({"kind": "copilot"})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body["error"].as_str().unwrap().contains("copilot cannot list models"), "{body}");
+        // An unknown kind is an error in the reply, not a crash.
+        let (_, body) = call(&app, "POST", "/api/models", json!({"kind": "nonesuch"})).await;
+        assert!(body["error"].is_string(), "{body}");
+    }
 }

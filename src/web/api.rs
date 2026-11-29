@@ -232,6 +232,8 @@ pub(super) async fn update_agent_settings(
 pub(super) struct ModelQuery {
     /// Provider to ask; the default when omitted.
     provider: Option<String>,
+    /// For a provider that is not saved yet: the kind to ask, instead of the default provider.
+    kind: Option<String>,
     /// Unsaved values from the settings form win over the saved provider.
     api_key: Option<String>,
     provider_url: Option<String>,
@@ -247,7 +249,7 @@ pub(super) async fn list_models_saved(
     State(state): State<AppState>,
     Query(query): Query<ProviderParam>,
 ) -> Json<ModelListResponse> {
-    fetch_models(&state, query.provider.as_deref(), None, None).await
+    fetch_models(&state, query.provider.as_deref(), None, None, None).await
 }
 
 #[derive(Deserialize)]
@@ -259,12 +261,13 @@ pub(super) async fn list_models(
     State(state): State<AppState>,
     Json(req): Json<ModelQuery>,
 ) -> Json<ModelListResponse> {
-    fetch_models(&state, req.provider.as_deref(), req.api_key, req.provider_url).await
+    fetch_models(&state, req.provider.as_deref(), req.kind, req.api_key, req.provider_url).await
 }
 
 async fn fetch_models(
     state: &AppState,
     provider_id: Option<&str>,
+    kind: Option<String>,
     api_key: Option<String>,
     provider_url: Option<String>,
 ) -> Json<ModelListResponse> {
@@ -274,9 +277,13 @@ async fn fetch_models(
             error: Some(error),
         })
     };
-    let mut provider = match state.config.read().await.provider_named(provider_id) {
-        Ok(provider) => provider.clone(),
-        Err(error) => return failed(error.to_string()),
+    let mut provider = match (provider_id, kind) {
+        // A provider being added: nothing is saved, so ask the kind with the form's values.
+        (None, Some(kind)) => provider::ProviderConfig { id: "new".into(), kind, base_url: String::new(), ..Default::default() },
+        _ => match state.config.read().await.provider_named(provider_id) {
+            Ok(provider) => provider.clone(),
+            Err(error) => return failed(error.to_string()),
+        },
     };
     if let Some(key) = api_key.filter(|key| !key.is_empty()) {
         provider.api_key = key;

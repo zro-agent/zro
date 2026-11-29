@@ -314,8 +314,7 @@ const zroSettings = (() => {
         : kind.id === DEFAULT_KIND.id
           ? "Optional for local endpoints."
           : "From your account with this provider.";
-      // Probing a new provider asks the default one, so only the generic kind can fetch before it is saved.
-      $("provider-fetch").hidden = !kind.can_list_models || (!saved && kind.id !== DEFAULT_KIND.id);
+      $("provider-fetch").hidden = !kind.can_list_models;
       modelHint.textContent = "";
     }
 
@@ -372,7 +371,9 @@ const zroSettings = (() => {
     fetchButton.addEventListener("click", async () => {
       if (!urlInput.reportValidity()) return;
       const request = { provider_url: urlField.hidden ? "" : urlInput.value.trim() };
-      if (editing !== null) request.provider = editing; // lets the server use the saved key
+      // A saved provider is probed by id (the server then has its key); a new one by its kind.
+      if (editing !== null) request.provider = editing;
+      else request.kind = kindSelect.getValue();
       if (!keyField.hidden && keyInput.value) request.api_key = keyInput.value;
       fetchButton.disabled = true;
       modelHint.classList.remove("error");
