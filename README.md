@@ -32,7 +32,7 @@ my-plugin/
   plugin.py        # or plugin.js, plugin.ts, or an executable named plugin
 ```
 
-See [`examples/`](examples) for a tool and a guard, and [**Building extensions**](docs/building-extensions.md) for the full guide.
+[**Building extensions**](docs/building-extensions.md) has complete, copy-paste examples: a tool, a guard, pages and more.
 
 **Bundled: MCP.** `cargo build` also makes `zro-mcp`, an MCP client plugin that zrocore installs on start. It runs no servers until you add some (sidebar entry **MCP**); their tools appear to the model as deferred tools. An MCP server is a program that runs with your permissions, so add only ones you trust.
 

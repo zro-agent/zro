@@ -5,8 +5,11 @@
 use rust_embed::RustEmbed;
 use std::path::Path;
 
+/// Only each plugin's `web/` folder is embedded: the rest of `bundled/` is the plugin's own
+/// Rust crate, built separately (see the workspace in Cargo.toml).
 #[derive(RustEmbed)]
 #[folder = "bundled/"]
+#[include = "*/web/*"]
 struct Bundled;
 
 /// The MCP bridge: its page comes from `bundled/mcp/`, its program is `zro-mcp`.
@@ -83,6 +86,7 @@ mod tests {
         install(extensions.path(), binaries.path());
         let dir = extensions.path().join("mcp");
         assert!(dir.join("web/index.html").is_file());
+        assert!(!dir.join("Cargo.toml").exists() && !dir.join("src").exists(), "only web/ is installed");
         assert_eq!(std::fs::read_link(dir.join("plugin")).unwrap(), binaries.path().join("zro-mcp"));
 
         // Starting again refreshes our files but leaves the user's settings alone.

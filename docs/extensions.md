@@ -285,26 +285,21 @@ stateDiagram-v2
 
 ## 6. Examples
 
-Two examples ship in `examples/`, each roughly 20 lines:
+`building-extensions.md` holds complete, tested recipes: a tool (§5.1), a guard that blocks
+`git push --force` (§5.2), turn hooks, deferred tools, pages and `rpc`. Copy a recipe into
+`~/.zrocore/extensions/<name>/`, hit *Reload plugins*, and it is live.
 
-- `examples/echo-tool/plugin.py` — declares one custom tool, answers `tool` calls.
-- `examples/guard-plugin/plugin.js` — subscribes to `before_tool_call` and blocks
-  `git push --force` and `rm -rf /`. JS rather than TS because `bun` is optional
-  and `node` cannot run TypeScript; the file is written to be valid TS too.
+The one bundled plugin (§7, `bundled/mcp/`) is a larger real-world example that uses
+deferred tools, a page and `rpc` together.
 
-Copy either folder into `~/.zrocore/extensions/`, hit *Reload plugins*, and it
-is live.
-
-Their one job is to show the whole contract: read a line, match `type`, write a
-line. A plugin that needs more than that is doing something the core should own.
-
-Real-world example: the bundled MCP plugin (§7) uses deferred tools, a page and `rpc`.
+The contract is small on purpose: read a line, match `type`, write a line. A plugin that
+needs more than that is doing something the core should own.
 
 ## 7. Bundled plugin: MCP
 
 zrocore ships one plugin, an MCP client. MCP lives only here, in a second binary
-`zro-mcp` (`src/bin/zro-mcp/`, built by plain `cargo build`, installed beside
-`zrocore`); the core process contains no MCP code.
+`zro-mcp` (its own crate in `bundled/mcp/`, a Cargo workspace member built by plain
+`cargo build`, installed beside `zrocore`); the core process contains no MCP code.
 
 - **Install.** At every startup, before plugins load, `backend/bundled.rs` installs it
   into `~/.zrocore/extensions/mcp/`: it refreshes `web/index.html` (embedded from
