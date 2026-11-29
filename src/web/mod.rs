@@ -481,4 +481,15 @@ for line in sys.stdin:
         assert_eq!(call(&app, "POST", "/api/ext/rp/rpc", json!({"fail": true})).await.0, StatusCode::BAD_REQUEST);
         assert_eq!(call(&app, "POST", "/api/ext/nobody/rpc", json!({})).await.0, StatusCode::BAD_REQUEST);
     }
+
+    /// The tools list always names the four built-ins and the two search tools, folder or not.
+    #[tokio::test]
+    async fn the_tools_list_shows_built_ins_even_without_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = test_app(dir.path());
+        let (_, tools) = call(&app, "GET", "/api/tools", json!(null)).await;
+        let names: Vec<&str> = tools.as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["read", "bash", "edit", "write", "tool_search", "use_tool"]);
+        assert!(tools[0]["description"].as_str().unwrap().contains("no folder chosen yet"));
+    }
 }

@@ -35,6 +35,9 @@ const MAX_TOOL_SECONDS: u64 = 300;
 pub const TOOL_SEARCH: &str = "tool_search";
 pub const USE_TOOL: &str = "use_tool";
 const SEARCH_LIMIT: usize = 10;
+/// What the model reads about the two stand-in tools; the settings page shows the same text.
+pub const TOOL_SEARCH_ABOUT: &str = "Find more tools by keyword. Returns each match's name, description and argument schema; run one with use_tool.";
+pub const USE_TOOL_ABOUT: &str = "Run a tool found with tool_search. Pass its exact name and arguments that match its schema.";
 
 /// A tool a plugin declared in its `init` reply.
 #[derive(Debug, Clone, Deserialize)]
@@ -402,7 +405,7 @@ impl Extensions {
         vec![
             DynamicTool::new(
                 ToolName::new(TOOL_SEARCH).expect("constant name"),
-                "Find more tools by keyword. Returns each match's name, description and argument schema; run one with use_tool.",
+                TOOL_SEARCH_ABOUT,
                 object(json!({"query": {"type": "string", "description": "Words describing what you need; empty lists everything."}}), &[]),
                 move |args: Value| -> WasmBoxedFuture<'static, Result<ToolOutput, ToolExecutionError>> {
                     let found = search.search(args["query"].as_str().unwrap_or_default());
@@ -411,7 +414,7 @@ impl Extensions {
             ),
             DynamicTool::new(
                 ToolName::new(USE_TOOL).expect("constant name"),
-                "Run a tool found with tool_search. Pass its exact name and arguments that match its schema.",
+                USE_TOOL_ABOUT,
                 object(
                     json!({"name": {"type": "string"}, "args": {"type": "object", "description": "Arguments for that tool."}}),
                     &["name"],

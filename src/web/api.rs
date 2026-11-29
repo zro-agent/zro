@@ -6,6 +6,7 @@ use crate::backend::workspace::Workspace;
 use crate::backend::{
     agent::{AgentSettings, validate_agent_settings},
     chat::ChatMessage,
+    extensions::{TOOL_SEARCH, TOOL_SEARCH_ABOUT, USE_TOOL, USE_TOOL_ABOUT},
     turn::Busy,
 };
 use axum::{
@@ -146,16 +147,14 @@ pub(super) struct ToolScope {
     deferred: bool,
 }
 
-/// Every tool agents can use: the built-ins, then each plugin's.
+/// Every tool agents can use: the built-ins, the two that find deferred tools, then each plugin's.
 pub(super) async fn get_tools(State(state): State<AppState>) -> Json<Vec<ToolScope>> {
     let workspace = state.chat_manager.default_workspace().await;
     let reach = workspace
         .as_ref()
         .map_or("no folder chosen yet".to_string(), |w| w.root().to_string_lossy().to_string());
     let plugin_tools = state.chat_manager.extensions().await.declared();
-    let built_in = workspace
-        .map(|workspace| crate::backend::tools::ToolSet::new(&workspace).specs())
-        .unwrap_or_default()
+    let built_in = crate::backend::tools::ToolSet::specs()
         .into_iter()
         // A plugin tool of the same name replaces the built-in, so list only the one that runs.
         .filter(|spec| !plugin_tools.iter().any(|(_, tool)| !tool.deferred && tool.name == spec.name))
@@ -165,13 +164,20 @@ pub(super) async fn get_tools(State(state): State<AppState>) -> Json<Vec<ToolSco
             source: "built-in".to_string(),
             deferred: false,
         });
+    // These two stand in for deferred tools and only reach the model while a plugin has some.
+    let search = [(TOOL_SEARCH, TOOL_SEARCH_ABOUT), (USE_TOOL, USE_TOOL_ABOUT)].map(|(name, about)| ToolScope {
+        name: name.to_string(),
+        description: format!("{about} Offered only while a plugin has deferred tools."),
+        source: "built-in".to_string(),
+        deferred: false,
+    });
     let from_plugins = plugin_tools.iter().map(|(plugin, tool)| ToolScope {
         name: tool.name.clone(),
         description: tool.description.clone(),
         source: plugin.clone(),
         deferred: tool.deferred,
     });
-    Json(built_in.chain(from_plugins).collect())
+    Json(built_in.chain(search).chain(from_plugins).collect())
 }
 
 /// The plugins loaded right now, with their tools and pages.

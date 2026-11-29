@@ -35,7 +35,8 @@ impl ToolSet {
         }
     }
 
-    pub fn specs(&self) -> Vec<ToolSpec> {
+    /// The built-in tools. Known without a folder, so the settings page can always list them.
+    pub fn specs() -> Vec<ToolSpec> {
         vec![
             ToolSpec {
                 name: "read",
@@ -61,7 +62,7 @@ impl ToolSet {
     }
 
     pub fn tools(&self) -> Vec<DynamicTool> {
-        self.specs()
+        Self::specs()
             .into_iter()
             .map(|spec| (spec.build)(self.workspace.clone()))
             .collect()
