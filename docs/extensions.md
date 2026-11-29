@@ -298,13 +298,12 @@ needs more than that is doing something the core should own.
 ## 7. Bundled plugin: MCP
 
 zrocore ships one plugin, an MCP client. MCP lives only here, in a second binary
-`zro-mcp` (its own crate in `bundled/mcp/`, a Cargo workspace member built by plain
-`cargo build`, installed beside `zrocore`); the core process contains no MCP code.
+`zro-mcp` (its own crate in `bundled/mcp/`; `build.rs` compiles it separately and embeds the
+program in `zrocore`); the core process contains no MCP code.
 
 - **Install.** At every startup, before plugins load, `backend/bundled.rs` installs it
   into `~/.zrocore/extensions/mcp/`: it refreshes `web/index.html` (embedded from
-  `bundled/mcp/web/`) and points the `plugin` launcher symlink at `zro-mcp` beside the
-  running executable. It never touches `servers.json`. If `zro-mcp` is not beside
+  `bundled/mcp/web/`) and writes the embedded `zro-mcp` program as the folder's `plugin` file. It never touches `servers.json`. If `zro-mcp` is not beside
   `zrocore`, it logs a warning and skips. A folder named `mcp` that has someone else's
   plugin file (not our symlink) is never overwritten.
 - **No servers by default.** Servers are listed in `~/.zrocore/extensions/mcp/servers.json`,

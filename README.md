@@ -15,8 +15,7 @@ A small, self-hosted AI agent you chat with in the browser. It reads, writes and
 ## Run it
 
 ```bash
-cargo build --release
-./target/release/zrocore
+cargo run --release
 ```
 
 Open `http://127.0.0.1:20099`, go to **Settings → Providers**, enter your endpoint, key and model, add a folder under **Workspace**, and start chatting. Choose **hide** in the terminal menu to keep it running in the background.
@@ -34,7 +33,7 @@ my-plugin/
 
 [**Building extensions**](docs/building-extensions.md) has complete, copy-paste examples: a tool, a guard, pages and more.
 
-**Bundled: MCP.** `cargo build` also makes `zro-mcp`, an MCP client plugin that zrocore installs on start. It runs no servers until you add some (sidebar entry **MCP**); their tools appear to the model as deferred tools. An MCP server is a program that runs with your permissions, so add only ones you trust.
+**Bundled: MCP.** `cargo build` (or `cargo run`) also compiles `bundled/mcp`, an MCP client plugin crate whose program is embedded in zrocore and installed on start. It runs no servers until you add some (sidebar entry **MCP**); their tools appear to the model as deferred tools. An MCP server is a program that runs with your permissions, so add only ones you trust.
 
 ## Safety
 

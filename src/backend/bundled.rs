@@ -1,45 +1,38 @@
-//! Plugins that ship with zrocore. Each is a folder under `bundled/` that is copied into
-//! `~/.zrocore/extensions/` at startup, next to a launcher for the helper binary that
-//! must sit beside the `zrocore` executable. Their own settings files are never touched.
+//! Plugins that ship inside zrocore. Each lives under `bundled/<name>/` as its own crate
+//! (see `build.rs`): zrocore embeds its `web/` folder and its compiled program, and puts
+//! both into `~/.zrocore/extensions/<name>/` at startup. A plugin's own settings files are
+//! never touched.
 
 use rust_embed::RustEmbed;
 use std::path::Path;
 
-/// Only each plugin's `web/` folder is embedded: the rest of `bundled/` is the plugin's own
-/// Rust crate, built separately (see the workspace in Cargo.toml).
+/// Only each plugin's `web/` folder is embedded here; its program comes from `build.rs`.
 #[derive(RustEmbed)]
 #[folder = "bundled/"]
 #[include = "*/web/*"]
 struct Bundled;
 
-/// The MCP bridge: its page comes from `bundled/mcp/`, its program is `zro-mcp`.
-const MCP: (&str, &str) = ("mcp", "zro-mcp");
+/// The MCP bridge's program, compiled by `build.rs` from `bundled/mcp`.
+const MCP_PROGRAM: &[u8] = include_bytes!(env!("ZRO_MCP_PROGRAM"));
 
-/// Puts the bundled plugins in `extensions` and points each launcher at its binary in
-/// `binary_dir`. Problems are logged and skipped, so a missing binary never stops the app.
-pub fn install(extensions: &Path, binary_dir: &Path) {
-    let (folder, program) = MCP;
-    if let Err(error) = install_one(extensions, binary_dir, folder, program) {
-        tracing::warn!(plugin = folder, %error, "Bundled plugin not installed");
+/// Puts the bundled plugins in `extensions`. Problems are logged and skipped, so a plugin
+/// that cannot be installed never stops the app.
+pub fn install(extensions: &Path) {
+    if let Err(error) = install_one(extensions, "mcp", MCP_PROGRAM) {
+        tracing::warn!(plugin = "mcp", %error, "Bundled plugin not installed");
     }
 }
 
-fn install_one(extensions: &Path, binary_dir: &Path, folder: &str, program: &str) -> std::io::Result<()> {
+fn install_one(extensions: &Path, folder: &str, program: &[u8]) -> std::io::Result<()> {
     let dir = extensions.join(folder);
     let launcher = dir.join("plugin");
-    // A folder someone made themselves is theirs: only ours may be overwritten.
-    let ours = launcher.is_symlink();
-    let theirs = ["plugin", "plugin.py", "plugin.ts", "plugin.js"].iter().any(|file| dir.join(file).exists());
-    if theirs && !ours {
+    // A folder someone made themselves is theirs: a script of their own, or a program of their
+    // own with no page of ours beside it. Ours (this or an older install) may be replaced.
+    let own_script = ["plugin.py", "plugin.ts", "plugin.js"].iter().any(|file| dir.join(file).exists());
+    let own_program = launcher.is_file() && !launcher.is_symlink() && !dir.join("web/index.html").is_file();
+    if own_script || own_program {
         tracing::info!(plugin = folder, "A plugin of that name is already installed; the bundled one is skipped");
         return Ok(());
-    }
-    let binary = binary_dir.join(format!("{program}{}", std::env::consts::EXE_SUFFIX));
-    if !binary.is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            format!("{} is not next to zrocore (build with `cargo build`, which makes both)", binary.display()),
-        ));
     }
 
     let prefix = format!("{folder}/");
@@ -52,55 +45,66 @@ fn install_one(extensions: &Path, binary_dir: &Path, folder: &str, program: &str
             std::fs::write(target, file.data)?;
         }
     }
-    if ours {
-        std::fs::remove_file(&launcher)?;
+    write_program(&launcher, program)
+}
+
+/// True when the launcher already is this exact program, so starting again changes nothing.
+fn is_ours(launcher: &Path, program: &[u8]) -> bool {
+    std::fs::read(launcher).is_ok_and(|bytes| bytes == program)
+}
+
+/// Writes the program next to its page and makes it runnable. It goes through a temporary
+/// file and a rename, because a running program cannot be overwritten in place.
+fn write_program(launcher: &Path, program: &[u8]) -> std::io::Result<()> {
+    if is_ours(launcher, program) {
+        return Ok(());
     }
-    link(&binary, &launcher)
-}
-
-#[cfg(unix)]
-fn link(binary: &Path, launcher: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(binary, launcher)
-}
-
-/// Windows cannot symlink without privileges, and this copy is replaced on every start anyway.
-#[cfg(not(unix))]
-fn link(binary: &Path, launcher: &Path) -> std::io::Result<()> {
-    std::fs::copy(binary, launcher).map(|_| ())
+    let temporary = launcher.with_extension("new");
+    std::fs::write(&temporary, program)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o755))?;
+    }
+    // An older install linked to a program beside zrocore; replace the link, not its target.
+    if launcher.is_symlink() {
+        std::fs::remove_file(launcher)?;
+    }
+    std::fs::rename(temporary, launcher)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::install;
+    use super::install_one;
 
     #[test]
     fn the_mcp_plugin_is_installed_refreshed_and_never_overwrites_someone_elses() {
         let extensions = tempfile::tempdir().unwrap();
-        let binaries = tempfile::tempdir().unwrap();
-
-        // No binary beside zrocore: nothing is created.
-        install(extensions.path(), binaries.path());
-        assert!(!extensions.path().join("mcp").exists());
-
-        std::fs::write(binaries.path().join("zro-mcp"), "#!/bin/sh\n").unwrap();
-        install(extensions.path(), binaries.path());
         let dir = extensions.path().join("mcp");
+
+        install_one(extensions.path(), "mcp", b"program v1").unwrap();
         assert!(dir.join("web/index.html").is_file());
         assert!(!dir.join("Cargo.toml").exists() && !dir.join("src").exists(), "only web/ is installed");
-        assert_eq!(std::fs::read_link(dir.join("plugin")).unwrap(), binaries.path().join("zro-mcp"));
+        assert_eq!(std::fs::read(dir.join("plugin")).unwrap(), b"program v1");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(dir.join("plugin")).unwrap().permissions().mode() & 0o111, 0o111);
+        }
 
-        // Starting again refreshes our files but leaves the user's settings alone.
+        // Starting again refreshes our files and the program but leaves the user's settings alone.
         std::fs::write(dir.join("servers.json"), r#"{"servers":[]}"#).unwrap();
         std::fs::write(dir.join("web/index.html"), "stale").unwrap();
-        install(extensions.path(), binaries.path());
+        install_one(extensions.path(), "mcp", b"program v2").unwrap();
         assert_ne!(std::fs::read_to_string(dir.join("web/index.html")).unwrap(), "stale");
+        assert_eq!(std::fs::read(dir.join("plugin")).unwrap(), b"program v2");
         assert_eq!(std::fs::read_to_string(dir.join("servers.json")).unwrap(), r#"{"servers":[]}"#);
 
         // A folder the user made under the same name is left as it is.
         let own = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(own.path().join("mcp")).unwrap();
         std::fs::write(own.path().join("mcp/plugin.py"), "# mine").unwrap();
-        install(own.path(), binaries.path());
+        install_one(own.path(), "mcp", b"program v1").unwrap();
         assert!(!own.path().join("mcp/web").exists());
         assert_eq!(std::fs::read_to_string(own.path().join("mcp/plugin.py")).unwrap(), "# mine");
     }

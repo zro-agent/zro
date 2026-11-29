@@ -304,9 +304,9 @@ through `rpc` (`extensions.md` §2.6); the model and the hooks never see it.
 
 **Bundled plugin.** At startup `build_app` calls `backend/bundled.rs`, which installs the
 MCP client plugin into `~/.zrocore/extensions/mcp/` before plugins load: it refreshes its
-page and points the `plugin` launcher at the `zro-mcp` binary beside `zrocore` (its own crate in
-`bundled/mcp/`, a workspace member that plain `cargo build` builds too; the core never depends
-on it, and zrocore embeds only its `web/` folder). It starts no MCP servers by default;
+page and writes the `zro-mcp` program as the `plugin` file (its own crate in `bundled/mcp/`; `build.rs`
+compiles it separately and zrocore embeds the program and its `web/` folder, so the core never
+links its code). It starts no MCP servers by default;
 the user configures them. MCP therefore lives only in that plugin, outside the core
 process. Details in `extensions.md` §7.
 

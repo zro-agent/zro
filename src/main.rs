@@ -11,7 +11,7 @@ use axum::serve;
 use menu::{MenuAction, ServerInfo, ServerStatus, TerminalMenu};
 use std::{
     net::{SocketAddr, TcpStream},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Command,
     sync::Arc,
     time::Duration,
@@ -38,9 +38,7 @@ async fn build_app(store: Arc<Store>, workspace: Option<&Workspace>) -> Result<a
     let chat_manager =
         Arc::new(ChatManager::new(store.clone())?.with_workspace(workspace.cloned()));
     // Bundled plugins are put in place first, so they load like any other.
-    if let Some(binaries) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
-        crate::backend::bundled::install(&data_dir.join("extensions"), &binaries);
-    }
+    crate::backend::bundled::install(&data_dir.join("extensions"));
     // Plugins start with the server; a broken one is logged and skipped.
     chat_manager.load_extensions().await;
     let mut config = AppConfig::load(&store)?;
