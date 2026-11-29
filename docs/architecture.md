@@ -19,14 +19,14 @@ flowchart TB
 
         subgraph web["web"]
             ROUTER["web/mod.rs<br/>axum router"]
-            API["web/api.rs<br/>12 handlers"]
+            API["web/api.rs<br/>handlers"]
             PAGE["web/page<br/>html · css · js"]
         end
 
         subgraph core["backend"]
             CFG["config.rs<br/>AppConfig"]
             STORE[("store.rs<br/>sqlite data.db")]
-            WS["workspace.rs<br/>the one folder"]
+            WS["workspace.rs<br/>a chat's folder"]
             CM["chat.rs<br/>ChatManager"]
             CS["chat.rs<br/>ChatSession"]
             AG["agent/mod.rs<br/>MainAgent"]
@@ -84,7 +84,7 @@ sequenceDiagram
     alt --daemon
         M->>S: Store::open(~/.zrocore/data.db)
         M->>M: AppConfig::load(store)
-        M->>M: reopen saved workspace
+        M->>M: reopen the default workspace
         M->>W: create_router(AppState)
         M->>M: bind 127.0.0.1:20099
     else interactive
@@ -115,48 +115,67 @@ the store. Nothing else in the app holds a global lock.
 
 The interesting path. Everything else is bookkeeping around it.
 
+A turn belongs to the server, not to a connection. Sending a message *starts* it;
+reading the answer is a separate request that any client can make, at any time.
+
 ```mermaid
 sequenceDiagram
     autonumber
     participant B as browser
     participant A as web/api.rs
     participant CM as ChatManager
-    participant CS as ChatSession
+    participant T as Turn (event log)
     participant AG as MainAgent
     participant M as model
-    participant T as tools
     participant DB as store
 
-    B->>A: GET /api/chat/stream?session&content
-    A->>CM: send_message_stream(..)
-    CM->>CS: lock session
-    CS->>CS: apply_settings(provider, folder, agent)
-    CS->>CS: select_model(..) maybe rebuild
-    CS->>AG: respond_stream(history(content), calls_tx)
+    B->>A: POST /api/chat {session_id, message}
+    A->>CM: start_turn(..)
+    CM->>CM: one turn per chat, else 409
+    CM-->>A: ok
+    A-->>B: 202
+    B->>A: GET /api/chat/stream?session_id&from=0
+    A->>CM: turn(session_id)
+    A-->>B: SSE follows the Turn
+
+    Note over CM,AG: a spawned task, independent of any request
+    CM->>T: user
+    CM->>CM: plugins: before_turn (may rewrite or refuse)
+    CM->>AG: respond_stream(history, calls_tx)
     AG->>M: prompt + history, max_turns 64
     loop until the model stops
         M-->>AG: text fragments
-        AG-->>CS: text
-        CS-->>A: fragment
-        A-->>B: SSE chunk
+        AG-->>CM: text
+        CM->>T: delta
+        T-->>B: delta
         M-->>AG: tool call
-        AG->>T: run the tool, in-workspace
-        T-->>AG: result text
-        AG-->>CS: call recorded
+        AG-->>CM: call recorded
+        CM->>T: tool
     end
-    CS->>CS: finish_stream(content, reply, cancelled)
-    CS->>DB: append_turn(user, reply, calls)  one transaction
-    A-->>B: done
+    CM->>DB: append_turn(user, reply, calls)  one transaction
+    CM->>T: error (if any), then done
+    T-->>B: done
+    CM->>CM: plugins: after_turn
 ```
 
-Three facts worth holding on to:
+Facts worth holding on to:
 
-1. **The session lock covers the turn.** A second message to the same chat waits;
-   a different chat is unaffected (`listing_sessions_is_not_blocked_by_a_busy_session`).
-2. **Cancelling drops the stream.** A `cancel` flag is checked between fragments;
-   the drop ends the run and the turn is saved with the question only.
-3. **The agent is rebuilt, not kept.** Settings, model or folder changes build a
+1. **One turn per chat.** A second `POST /api/chat` while one runs gets `409`.
+   Other chats are unaffected.
+2. **The `Turn` is an append-only log** (`user`, `tool`, `delta`, `error`, `done`;
+   every `data` field is JSON). A follower reads it from an index, so a client that
+   joins late replays from the start, and one that drops reconnects with `from=<seen>`.
+   Closing a connection never stops the turn.
+3. **Refresh, a second tab, another device**: `GET /api/messages` returns
+   `{messages, running}`. If `running`, the client follows the turn from 0 and
+   draws the same thing the first client saw. The turn is saved and unlisted under one
+   lock, so a reader sees it running *or* stored, never both and never neither.
+4. **Cancelling sets a flag** checked between fragments; the stream is dropped and the
+   turn is saved with the question only.
+5. **The agent is rebuilt, not kept.** Settings, model or folder changes build a
    fresh `MainAgent`; history is replayed from the store, so nothing is lost.
+6. **Keep-alive comments** go out every 15s, so a quiet stretch (a long tool run)
+   does not look like a dead connection to a proxy such as `tailscale serve`.
 
 ## 4. History and the tool records
 
@@ -207,6 +226,7 @@ flowchart TD
     TS --> B3[edit]
     TS --> B4[bash]
     TS -->|plugin tools| X[extensions.rs]
+    X -->|deferred: tool_search · use_tool| DT[(deferred plugin tools)]
 
     B1 --> R[Workspace::resolve]
     B2 --> R
@@ -216,36 +236,70 @@ flowchart TD
     R -->|.. or symlink escape| NO[(rejected)]
 ```
 
-- One folder per chat, chosen in settings, stored per session.
+- Folders are saved in settings (`AppConfig.workspaces`); one is the default for new
+  chats. Each chat keeps its own folder, picked in the chat composer and stored per
+  session, so chats in different folders can run side by side.
 - `Workspace::resolve` is the only way a tool reaches a path; it canonicalises and
   refuses anything outside the root, symlinks included.
 - Output is capped (50 KB / 2000 lines), `bash` is killed on drop and times out (120s).
 - The tool list reaches `AgentBuilder` through one call, so a new tool source
   needs no change in `agent.rs`.
+- A plugin tool replaces a built-in of the same name, unless it is **deferred**. Deferred
+  tools are hidden from the model; when any exist the core adds `tool_search` and
+  `use_tool`, and the model finds and runs them through those. The agent's hook and the
+  chat's tool records unwrap a `use_tool` call to the inner tool name and args.
 
 ## 6. What the browser talks to
 
 | Route | Verb | Handler | Backed by |
 |---|---|---|---|
-| `/` · `/assets/*` | GET | static files | `src/web/page/`, `no-cache` |
+| `/` · `/assets/*` | GET | the browser app | embedded in release builds, read from `src/web/page/` in debug; `no-cache` |
 | `/api/sessions` | GET | `list_sessions` | store + live sessions |
 | `/api/session` | POST | `create_session` | ChatManager |
-| `/api/sessions/:id` | PATCH · DELETE | rename / delete | ChatManager |
-| `/api/messages` | GET | `get_messages` | session, tool rows filtered |
-| `/api/chat/stream` | GET | `chat_stream_handler` | one turn, SSE |
-| `/api/chat` | POST | `chat_handler` | one turn, buffered |
+| `/api/sessions/:id` | PATCH · DELETE | rename, set this chat's folder / delete | ChatManager |
+| `/api/messages` | GET | `get_messages` | `{messages, running}` |
+| `/api/chat` | POST | `chat_handler` | starts a turn (`provider`, `model` per request), `202` or `409` |
+| `/api/chat/stream` | GET | `chat_stream_handler` | follows the running turn, SSE; `204` if none |
 | `/api/chat/cancel` | POST | `chat_cancel_handler` | cancel flag |
-| `/api/config` | GET · POST | `get` / `update_config` | `AppConfig` |
+| `/api/providers` | GET | providers, keys masked | `AppConfig.providers` |
+| `/api/providers/:id` | PUT · DELETE | add or change · remove (the last stays) | `AppConfig.providers` |
+| `/api/providers/:id/default` | POST | new chats start on this one | first in the list |
+| `/api/config` | GET · POST | the model new chats start with | `AppConfig.model` |
 | `/api/agent` | GET · PUT | agent settings | `AppConfig.main_agent` |
-| `/api/workspace` | GET | `list_workspace` | `Workspace` |
-| `/api/tools` | GET | `get_tools` | `ToolSet::specs` |
-| `/api/extensions` | GET | `get_extensions` | loaded plugins + tool names |
+| `/api/agent/default` | GET | built-in agent settings | `AgentSettings::default()` |
+| `/api/workspace` | GET | `list_workspace` | folder browser, one level |
+| `/api/workspaces` | GET · POST · DELETE | saved folders | `AppConfig.workspaces` |
+| `/api/workspaces/default` | PUT | folder new chats start in | `AppConfig.workspace` |
+| `/api/tools` | GET | `get_tools` | every tool: `[{name, description, source, deferred}]`, `source` is `built-in` or the plugin's name; the settings Tools tab shows them with a deferred label |
+| `/api/extensions` | GET | `get_extensions` | loaded plugins, their pages `{title, path, url}` + tool names |
+| `/ext/:plugin/*path` | GET | plugin pages | read-only files from the plugin's `web/` folder, `no-cache`, same guard |
 | `/api/extensions` | POST | `reload_extensions` | reload plugins, rebuild idle agents |
-| `/api/models` | GET · POST | saved / fetched models | provider |
+| `/api/ext/:plugin/rpc` | POST | `plugin_rpc` | a plugin page's request, sent to that plugin as an `rpc` message; `200` with its `result`, `400` with its `error`; same guard |
+| `/api/models` | GET · POST | models of a saved provider (`?provider=`) / of unsaved form values | provider |
 
 The page is `index.html`, three scripts, one stylesheet, and HTML fragments fetched
-per view. No bundler, no build step — a CSS or fragment change shows on refresh.
-Rust changes need a rebuild and a daemon restart.
+per view. No bundler, no build step. Release builds embed these files in the binary
+(`web/page.rs`), so zrocore runs from any folder; debug builds read them from disk, so
+a CSS or fragment change shows on refresh. Rust changes need a rebuild and a daemon restart.
+
+**Plugin pages.** A plugin may declare pages in `init`; the sidebar lists them and shows
+one in an iframe on `/ext/<plugin>/<path>`. They are static files and run in the app's own
+origin, so they have the same access as the app, including the API that starts turns:
+a plugin needs the same trust as any installed plugin. A page reaches its own plugin
+through `rpc` (`extensions.md` §2.6); the model and the hooks never see it.
+
+**Bundled plugin.** At startup `build_app` calls `backend/bundled.rs`, which installs the
+MCP client plugin into `~/.zrocore/extensions/mcp/` before plugins load: it refreshes its
+page and points the `plugin` launcher at the `zro-mcp` binary beside `zrocore` (a second
+binary of the same crate, built by `cargo build`). It starts no MCP servers by default;
+the user configures them. MCP therefore lives only in that plugin, outside the core
+process. Details in `extensions.md` §7.
+
+**Who may call the API.** The agent runs shell commands, so `web/guard.rs` rejects any
+request whose `Host` is not this machine (`localhost`, `127.0.0.1`, `[::1]`, or a
+`*.ts.net` name for `tailscale.sh`) or whose `Origin` is another site. There is no CORS:
+the page is same-origin. This stops other websites and DNS rebinding, not people who can
+reach the port themselves; on a tailnet, Tailscale's own access rules are the login.
 
 ## 7. Where state lives
 
@@ -280,6 +334,8 @@ calls together.
 | Tool writes outside root | Refused by `Workspace::resolve` |
 | Extension folder broken | Skipped and logged at startup |
 | Cancel mid-stream | Stream dropped, question saved, no reply row |
+| Client refreshes or drops mid-turn | Turn keeps running and is saved; the page follows it again from the log |
+| Second message while a turn runs | `409`; the page shows the running turn instead |
 | Daemon killed | Restart re-binds the port; the store is untouched |
 | Browser holds old UI | `Cache-Control: no-cache` on page and assets |
 
@@ -293,4 +349,4 @@ requirements these answer to.
 | Real `ToolUse` / `ToolResult` replay (calls are replayed as text today) | `chat.rs` history |
 | A plugin timing out mid-call is not retried until reload | `extensions.rs` |
 | No `bun` on this machine, so `plugin.ts` folders are skipped here | install bun |
-| Plugin code is not sandboxed beyond the timeout | `extensions.rs` |
+| Plugin code is not sandboxed beyond the timeout (30s `init`, 10s events, 10s tool calls unless the plugin declares up to 300s) | `extensions.rs` |

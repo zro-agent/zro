@@ -7,7 +7,7 @@ use rig_agent::agent::{
 };
 use rig_agent::{
     Agent as RigAgent, AgentBuilder,
-    tool::{ToolErrorKind, ToolOutput},
+    tool::{DynamicTool, ToolErrorKind, ToolOutput},
 };
 use rig_core::{
     DynModel,
@@ -27,14 +27,11 @@ use std::sync::{
     mpsc::Sender,
 };
 
-use crate::backend::{extensions::Extensions, workspace::Workspace};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentMetadata {
-    pub id: String,
-    pub name: String,
-    pub description: String,
-}
+use crate::backend::{
+    extensions::{Extensions, USE_TOOL},
+    tools::ToolSet,
+    workspace::Workspace,
+};
 
 /// What a hook may answer about one tool call: let it run, refuse it, or run it
 /// with other arguments.
@@ -92,16 +89,22 @@ impl AgentHook for ExtensionHook {
             let Some((name, args)) = call else {
                 return DispatchAction::Proceed;
             };
+            // A `use_tool` call is shown to plugins as the tool it runs.
+            let inner = unwrap_use_tool(&name, &args);
+            let (seen, seen_args) = match &inner {
+                Some((tool, tool_args)) => (tool.clone(), tool_args.to_string()),
+                None => (name.clone(), args.clone()),
+            };
             match (decide)(HookEvent {
-                tool: name.clone(),
-                args: args.clone(),
+                tool: seen.clone(),
+                args: seen_args,
                 result: None,
             })
             .await
             {
                 HookDecision::Allow => DispatchAction::Proceed,
                 HookDecision::Block { reason } => {
-                    tracing::info!(tool = %name, %reason, "Plugin blocked a tool call");
+                    tracing::info!(tool = %seen, %reason, "Plugin blocked a tool call");
                     DispatchAction::Deny(ErrorReport::new(
                         ErrorKind::Tool(ToolErrorKind::PermissionDenied),
                         reason,
@@ -109,6 +112,7 @@ impl AgentHook for ExtensionHook {
                 }
                 // A patch keeps the tool's name; only its arguments change.
                 HookDecision::Modify { args } => {
+                    let args = if inner.is_some() { serde_json::json!({"name": seen, "args": args}) } else { args };
                     DispatchAction::Patch(EffectKind::ToolCall { name, args: args.to_string() })
                 }
             }
@@ -124,8 +128,8 @@ impl AgentHook for ExtensionHook {
         // Only a tool that actually answered can have its answer replaced.
         let answered = match (event.outcome, call) {
             (Ok(Answered::ToolResult { result }), Some((name, args))) => Some((
-                name,
-                args,
+                // Plugins see the tool a `use_tool` call ran, not the wrapper.
+                unwrap_use_tool(&name, &args).map_or((name, args), |(tool, tool_args)| (tool, tool_args.to_string())),
                 result
                     .output()
                     .as_content()
@@ -139,7 +143,7 @@ impl AgentHook for ExtensionHook {
         };
         let decide = self.decide.clone();
         async move {
-            let Some((name, args, seen, original)) = answered else {
+            let Some(((name, args), seen, original)) = answered else {
                 return OutcomeAction::Proceed;
             };
             match (decide)(HookEvent {
@@ -153,11 +157,21 @@ impl AgentHook for ExtensionHook {
                 // `modify` after the fact replaces the text the model reads.
                 HookDecision::Modify { args } => OutcomeAction::Replace(Ok(Answered::ToolResult {
                     result: original
-                        .with_output(ToolOutput::text(args["result"].as_str().unwrap_or_default())),
+                        .with_output(ToolOutput::text(args.as_str().unwrap_or_default())),
                 })),
             }
         }
     }
+}
+
+/// The tool a `use_tool` call runs and its arguments, or `None` for any other call.
+fn unwrap_use_tool(name: &str, args: &str) -> Option<(String, Value)> {
+    if name != USE_TOOL {
+        return None;
+    }
+    let wrapper: Value = serde_json::from_str(args).ok()?;
+    let tool = wrapper["name"].as_str()?.to_string();
+    Some((tool, wrapper.get("args").cloned().unwrap_or_else(|| serde_json::json!({}))))
 }
 
 /// The tool name and raw arguments of a tool-call effect, or `None`.
@@ -211,23 +225,7 @@ pub fn validate_agent_settings(settings: &AgentSettings) -> Result<()> {
     Ok(())
 }
 
-pub trait Agent: Send + Sync {
-    fn metadata(&self) -> &AgentMetadata;
-    /// Runs the turn and hands back the calls the model made along the way.
-    fn respond<'a>(
-        &'a self,
-        messages: &'a [Message],
-    ) -> BoxFuture<'a, Result<(String, Vec<ToolCallRecord>)>>;
-    /// Same run as `respond`, but text arrives as it is written; calls land in `calls`.
-    fn respond_stream<'a>(
-        &'a self,
-        messages: &'a [Message],
-        calls: Sender<ToolCallRecord>,
-    ) -> BoxFuture<'a, Result<WasmBoxedStream<'static, Result<String, String>>>>;
-}
-
 pub struct MainAgent {
-    metadata: AgentMetadata,
     runtime: RigAgent,
     cancel: Arc<AtomicBool>,
 }
@@ -242,44 +240,28 @@ impl MainAgent {
         extensions: &Extensions,
     ) -> Self {
         let model = model.into();
-        let metadata = AgentMetadata {
-            id: "main-agent".into(),
-            name: settings.name.clone(),
-            description: settings.description.clone(),
-        };
         let mut builder = AgentBuilder::new(model.clone())
             .additional_params(serde_json::json!({"stream": false}));
-        if let Some(workspace) = workspace {
-            for tool in crate::backend::tools::ToolSet::new_with(workspace, extensions).tools() {
-                builder = builder.dynamic_tool(tool);
-            }
+        for tool in tools(workspace, extensions) {
+            builder = builder.dynamic_tool(tool);
         }
         if let Some(hook) = extensions.hook() {
             builder = builder.add_hook(hook);
         }
         let runtime = builder
-            .name(metadata.name.clone())
-            .description(metadata.description.clone())
+            .name(settings.name.clone())
+            .description(settings.description.clone())
             .preamble(match workspace {
                 Some(workspace) => format!("{}\n\n{}", settings.instructions, workspace.context()),
                 None => settings.instructions.clone(),
             })
             .build();
 
-        Self {
-            metadata,
-            runtime,
-            cancel,
-        }
-    }
-}
-
-impl Agent for MainAgent {
-    fn metadata(&self) -> &AgentMetadata {
-        &self.metadata
+        Self { runtime, cancel }
     }
 
-    fn respond_stream<'a>(
+    /// Runs the turn, text arriving as it is written; the calls the model makes land in `calls`.
+    pub fn respond_stream<'a>(
         &'a self,
         messages: &'a [Message],
         calls: Sender<ToolCallRecord>,
@@ -323,54 +305,32 @@ impl Agent for MainAgent {
         })
     }
 
-    fn respond<'a>(
-        &'a self,
-        messages: &'a [Message],
-    ) -> BoxFuture<'a, Result<(String, Vec<ToolCallRecord>)>> {
-        Box::pin(async move {
-            let (prompt, history) = messages
-                .split_last()
-                .ok_or_else(|| anyhow!("agent input must include a prompt"))?;
-            let response = self
-                .runtime
-                .prompt(prompt.clone())
-                // One turn is the model reply; more are needed when it calls tools.
-                .max_turns(64)
-                .history(history.iter().cloned())
-                .await?;
-            let calls = response.messages().iter().flat_map(tool_calls).collect();
-            Ok((response.output(), calls))
-        })
-    }
 }
 
-/// The calls a run message holds, if it holds any.
-fn tool_calls(message: &Message) -> Vec<ToolCallRecord> {
-    match message {
-        Message::Assistant(message) => message
-            .content
-            .iter()
-            .filter_map(|part| match part {
-                rig_core::completion::message::AssistantContent::ToolCall(call) => {
-                    Some(record(call))
-                }
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
+/// Built-in tools when there is a folder to work in, plus the plugins' tools. A plugin
+/// tool replaces a built-in of the same name, so any tool can be swapped out.
+pub(crate) fn tools(workspace: Option<&Workspace>, extensions: &Extensions) -> Vec<DynamicTool> {
+    let mut tools = workspace.map(|workspace| ToolSet::new(workspace).tools()).unwrap_or_default();
+    let plugin_tools = extensions.tools();
+    tools.retain(|tool| !plugin_tools.iter().any(|plugin| plugin.name() == tool.name()));
+    tools.extend(plugin_tools);
+    tools.extend(extensions.deferred_access());
+    tools
 }
 
+/// What the chat shows for a call: a `use_tool` wrapper is recorded as the tool it ran.
 fn record(call: &ToolCall) -> ToolCallRecord {
-    ToolCallRecord {
-        name: call.function.name.to_string(),
-        args: serde_json::Value::Object(call.function.arguments.clone()).to_string(),
+    let name = call.function.name.to_string();
+    let args = Value::Object(call.function.arguments.clone()).to_string();
+    match unwrap_use_tool(&name, &args) {
+        Some((tool, tool_args)) => ToolCallRecord { name: tool, args: tool_args.to_string() },
+        None => ToolCallRecord { name, args },
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Agent, AgentSettings, MainAgent, validate_agent_settings};
+    use super::{AgentSettings, MainAgent, validate_agent_settings};
     use crate::backend::extensions::Extensions;
     use futures::StreamExt;
     use rig_agent::test_utils::{MockCompletionModel, MockStreamEvent};
@@ -408,7 +368,6 @@ mod tests {
             Message::user("current question"),
         ];
 
-        assert_eq!(agent.metadata().id, "main-agent");
         let (calls, made) = std::sync::mpsc::channel();
         let mut stream = agent.respond_stream(&messages, calls).await.unwrap();
         let mut deltas = String::new();
@@ -436,3 +395,4 @@ mod tests {
         );
     }
 }
+

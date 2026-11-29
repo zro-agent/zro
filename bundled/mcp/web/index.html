@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCP servers</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #101215;
+  --bg-raised: #181b20;
+  --bg-input: #20242b;
+  --line: #353a43;
+  --text: #e4e8ee;
+  --text-dim: #9aa4b0;
+  --accent: #f9507a;
+  --accent-soft: rgba(249, 80, 122, 0.14);
+  --accent-line: rgba(249, 80, 122, 0.5);
+  --signal: #f7da5f;
+  --signal-soft: rgba(247, 218, 95, 0.12);
+  --signal-fg: #101215;
+  --ok: #7fd49a;
+  --bad: #f5756a;
+  --focus: var(--signal);
+  --font-ui: "IBM Plex Mono", "DejaVu Sans Mono", ui-monospace, monospace;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; }
+body { font: 14px/1.6 var(--font-ui); color: var(--text); background: var(--bg); overflow-wrap: anywhere; }
+[hidden] { display: none !important; }
+button, input, textarea { font: inherit; color: inherit; }
+button {
+  background: var(--bg-input); border: 1px solid var(--line); border-radius: 6px;
+  padding: 4px 10px; cursor: pointer; text-transform: uppercase; letter-spacing: 0.06em;
+}
+button:hover { border-color: var(--accent-line); }
+button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+button:disabled { opacity: 0.5; cursor: default; }
+.primary { border-color: var(--signal); background: var(--signal); color: var(--signal-fg); box-shadow: 0 0 12px var(--signal-soft); }
+.primary:hover:not(:disabled) { border-color: var(--signal); }
+.danger:hover { border-color: var(--bad); color: var(--bad); }
+
+main { max-width: 760px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+h1 { font-size: 16px; margin: 0; margin-right: auto; }
+p { margin: 0; }
+.dim { color: var(--text-dim); }
+.small { font-size: 12px; }
+
+.notice { border: 1px solid var(--line); border-left-width: 3px; border-radius: 6px; padding: 8px 12px; background: var(--bg-raised); }
+.notice.warn { border-color: var(--signal); background: var(--signal-soft); }
+.notice.ok { border-color: var(--ok); }
+.notice.err { border-color: var(--bad); color: var(--bad); }
+
+.card { border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--bg-raised); display: flex; flex-direction: column; gap: 6px; }
+.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.row .grow { margin-right: auto; }
+.name { font-weight: 700; }
+.badge { font-size: 12px; border: 1px solid; border-radius: 999px; padding: 0 8px; text-transform: uppercase; letter-spacing: 0.06em; }
+.badge.running { color: var(--ok); border-color: var(--ok); }
+.badge.failed { color: var(--bad); border-color: var(--bad); }
+.cmd { color: var(--text-dim); font-size: 13px; }
+.error { color: var(--bad); font-size: 13px; white-space: pre-wrap; }
+details summary { cursor: pointer; color: var(--text-dim); }
+details summary:hover { color: var(--text); }
+.tool { padding: 4px 0 0 12px; font-size: 13px; }
+.tool b { color: var(--signal); font-weight: 500; }
+
+form { gap: 10px; }
+label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.06em; }
+input, textarea {
+  background: var(--bg-input); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px;
+  width: 100%; text-transform: none; letter-spacing: 0; font-size: 14px;
+}
+input[readonly] { opacity: 0.6; }
+textarea { resize: vertical; min-height: 4.5em; }
+.presets { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.presets button { font-size: 12px; padding: 2px 8px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>MCP servers</h1>
+    <button id="refresh" type="button">Refresh</button>
+    <button id="add" type="button" class="primary">Add server</button>
+  </header>
+  <p class="dim">MCP servers are programs this plugin runs. Their tools reach the model through tool_search, prefixed <code>server.tool</code>. No servers are configured by default.</p>
+  <div class="notice warn"><b>Warning:</b> a server runs arbitrary commands on your machine with your permissions. Only add servers you trust.</div>
+  <div id="notice" class="notice" hidden role="status"></div>
+  <form id="form" class="card" hidden autocomplete="off">
+    <div class="presets"><span class="dim small">Examples:</span></div>
+    <label>Name <input id="f-name" required maxlength="40" placeholder="filesystem" spellcheck="false"></label>
+    <label>Command <input id="f-command" required placeholder="npx" spellcheck="false"></label>
+    <label>Arguments (one per line) <textarea id="f-args" spellcheck="false"></textarea></label>
+    <label>Environment (KEY=VALUE per line) <textarea id="f-env" spellcheck="false"></textarea></label>
+    <div id="form-error" class="notice err" hidden></div>
+    <div class="row">
+      <button type="submit" class="primary" id="save">Save</button>
+      <button type="button" id="cancel">Cancel</button>
+      <span id="form-busy" class="dim small" hidden>Saving, restarting servers (up to ~25s)...</span>
+    </div>
+  </form>
+  <div id="list" style="display:flex;flex-direction:column;gap:12px"></div>
+</main>
+<script>
+const PRESETS = [
+  { label: "Filesystem", name: "filesystem", command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "/path"] },
+  { label: "Memory", name: "memory", command: "npx", args: ["-y", "@modelcontextprotocol/server-memory"] },
+  { label: "Fetch", name: "fetch", command: "uvx", args: ["mcp-server-fetch"] },
+];
+
+const $ = (id) => document.getElementById(id);
+let servers = [];
+let editing = null; // null = form closed, "" = adding, else the name being edited
+let busy = false;
+
+async function rpc(payload) {
+  const res = await fetch("/api/ext/mcp/rpc", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(text.trim() || "HTTP " + res.status);
+  return JSON.parse(text);
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function showNotice(kind, text) {
+  const n = $("notice");
+  n.className = "notice " + kind;
+  n.textContent = text;
+  n.hidden = !text;
+}
+
+function setBusy(on) {
+  busy = on;
+  for (const b of document.querySelectorAll("button")) b.disabled = on;
+  $("form-busy").hidden = !on;
+}
+
+function render() {
+  const list = $("list");
+  list.replaceChildren();
+  if (!servers.length && editing === null) {
+    const empty = el("div", "card");
+    empty.append(el("p", "dim", "No MCP servers yet. Add one to give the model more tools."));
+    const b = el("button", "primary", "Add server");
+    b.type = "button";
+    b.onclick = () => openForm("");
+    empty.append(b);
+    list.append(empty);
+  }
+  for (const s of servers) list.append(card(s));
+}
+
+function card(s) {
+  const c = el("div", "card");
+  const head = el("div", "row");
+  head.append(el("span", "name", s.name), el("span", "badge " + s.status, s.status));
+  const actions = el("span", "row");
+  actions.style.marginLeft = "auto";
+  const edit = el("button", "", "Edit");
+  edit.type = "button";
+  edit.onclick = () => openForm(s.name);
+  const rm = el("button", "danger", "Remove");
+  rm.type = "button";
+  rm.onclick = () => remove(s.name);
+  actions.append(edit, rm);
+  head.append(actions);
+  c.append(head, el("div", "cmd", [s.command, ...s.args].join(" ")));
+  const keys = Object.keys(s.env || {});
+  if (keys.length) c.append(el("div", "cmd small", "env: " + keys.join(", ") + " (values hidden)"));
+  if (s.error) c.append(el("div", "error", s.error));
+  if (s.tools && s.tools.length) {
+    const d = el("details");
+    d.append(el("summary", "", s.tools.length + (s.tools.length === 1 ? " tool" : " tools")));
+    for (const t of s.tools) {
+      const row = el("div", "tool");
+      row.append(el("b", "", t.name));
+      if (t.description) row.append(" " + t.description);
+      d.append(row);
+    }
+    c.append(d);
+  }
+  return c;
+}
+
+function toSpec(s) {
+  return { name: s.name, command: s.command, args: s.args, env: s.env || {} };
+}
+
+function openForm(name) {
+  const s = servers.find((x) => x.name === name);
+  editing = name;
+  $("f-name").value = s ? s.name : "";
+  $("f-name").readOnly = !!s;
+  $("f-command").value = s ? s.command : "";
+  $("f-args").value = s ? s.args.join("\n") : "";
+  $("f-env").value = s ? Object.entries(s.env || {}).map(([k, v]) => k + "=" + v).join("\n") : "";
+  $("form-error").hidden = true;
+  $("form").hidden = false;
+  $("add").hidden = true;
+  render();
+  $(s ? "f-command" : "f-name").focus();
+}
+
+function closeForm() {
+  editing = null;
+  $("form").hidden = true;
+  $("add").hidden = false;
+  render();
+}
+
+function fillPreset(p) {
+  if (!$("f-name").readOnly) $("f-name").value = p.name;
+  $("f-command").value = p.command;
+  $("f-args").value = p.args.join("\n");
+}
+
+function readForm() {
+  const env = {};
+  for (const line of $("f-env").value.split("\n")) {
+    if (!line.trim()) continue;
+    const i = line.indexOf("=");
+    if (i < 1) throw new Error('Environment line "' + line + '" must look like KEY=VALUE.');
+    env[line.slice(0, i).trim()] = line.slice(i + 1);
+  }
+  return {
+    name: $("f-name").value.trim(),
+    command: $("f-command").value.trim(),
+    args: $("f-args").value.split("\n").filter((l) => l.trim()),
+    env,
+  };
+}
+
+// Saves the whole list: `next` is the new set of specs.
+async function save(next) {
+  setBusy(true);
+  showNotice("", "");
+  try {
+    const res = await rpc({ action: "save", servers: next });
+    servers = res.servers;
+  } finally {
+    setBusy(false);
+  }
+}
+
+function saved(summary) {
+  showNotice("ok", "Saved. Reload plugins in Settings → Plugins for the model to see the changes. (" + summary + ")");
+}
+
+async function submitForm(ev) {
+  ev.preventDefault();
+  $("form-error").hidden = true;
+  try {
+    const spec = readForm();
+    const others = servers.filter((s) => s.name !== editing).map(toSpec);
+    const next = editing ? servers.map((s) => (s.name === editing ? spec : toSpec(s))) : [...others, spec];
+    const verb = editing ? "Updated " : "Added ";
+    await save(next);
+    saved(verb + spec.name + "; " + next.length + " configured");
+    closeForm();
+  } catch (e) {
+    $("form-error").textContent = e.message;
+    $("form-error").hidden = false;
+  }
+}
+
+async function remove(name) {
+  if (!window.confirm('Remove MCP server "' + name + '"?')) return;
+  try {
+    const next = servers.filter((s) => s.name !== name).map(toSpec);
+    await save(next);
+    saved("Removed " + name + "; " + next.length + " configured");
+    render();
+  } catch (e) {
+    showNotice("err", e.message);
+  }
+}
+
+async function refresh() {
+  setBusy(true);
+  try {
+    servers = (await rpc({ action: "status" })).servers;
+    showNotice("", "");
+  } catch (e) {
+    showNotice("err", e.message);
+  } finally {
+    setBusy(false);
+  }
+  render();
+}
+
+for (const p of PRESETS) {
+  const b = el("button", "", p.label);
+  b.type = "button";
+  b.onclick = () => fillPreset(p);
+  document.querySelector(".presets").append(b);
+}
+$("refresh").onclick = refresh;
+$("add").onclick = () => openForm("");
+$("cancel").onclick = closeForm;
+$("form").onsubmit = submitForm;
+refresh();
+</script>
+</body>
+</html>

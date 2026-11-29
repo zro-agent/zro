@@ -1,6 +1,7 @@
 // Chat view: a rail of saved chats beside one transcript.
 const zroChat = (() => {
   const STORAGE_KEY = "zro.session";
+  const NO_MODELS = { value: "", label: "no models", disabled: true };
   const SUGGESTIONS = [
     "What is in this folder?",
     "Run the tests",
@@ -8,8 +9,15 @@ const zroChat = (() => {
     "Create notes.md with a short plan",
   ];
 
+  // A model option's value names its provider too, since two providers may serve the same model.
+  const modelValue = (provider, model) => `${provider}\n${model}`;
+  const parseModel = (value) => {
+    const [provider, model] = value.split("\n");
+    return { provider, model };
+  };
+
   async function create() {
-    const { api, streamReply } = zroApi;
+    const { api, followTurn } = zroApi;
     const { render } = zroMarkdown;
     const root = await zroFragments.load("chat");
 
@@ -18,14 +26,28 @@ const zroChat = (() => {
     const turns = $("turns");
     const transcript = $("transcript");
     const composer = $("composer");
+    const composerBox = $("composer-box");
+    const pageList = $("page-list");
     const send = $("send");
     const stop = $("stop-reply");
-    const modelSelect = $("model-select");
+    const modelSelect = zroDropdown.create({ label: "Model", placeholder: "Model", onChange: (value) => (picked = value) });
+    const folderSelect = zroDropdown.create({ label: "Folder", placeholder: "No folder", onChange: changeFolder });
+    $("model-select").replaceWith(modelSelect.element);
+    $("workspace-select").replaceWith(folderSelect.element);
 
     let sessionId = localStorage.getItem(STORAGE_KEY);
     let sessions = [];
-    let streaming = null;
-    let draft = null;
+    let folders = [];
+    let providers = [];
+    let modelLists = {}; // provider id -> model names
+    let defaultModel = ""; // what a new chat starts with
+    // A choice made in the picker that the chat has not saved yet (that happens after its turn).
+    let picked = null;
+    // Bumped whenever the transcript is rebuilt, so an older follower stops writing to it.
+    let run = 0;
+    let pages = []; // plugin pages for the rail
+    let openPage = null; // url of the plugin page standing in for the chat, if any
+    let frame = null;
 
     function remember(id) {
       sessionId = id;
@@ -72,9 +94,132 @@ const zroChat = (() => {
       }
     }
 
+    function renderPages() {
+      pageList.hidden = !pages.length;
+      pageList.replaceChildren(
+        ...pages.map((page) => {
+          const button = document.createElement("button");
+          button.className = page.url === openPage ? "page-open active" : "page-open";
+          button.dataset.url = page.url;
+          button.title = page.plugin;
+          button.textContent = page.title;
+          return button;
+        }),
+      );
+    }
+
+    // The chat stays in the DOM, only hidden, so a running turn keeps writing into it.
+    function setPage(url) {
+      openPage = url;
+      frame?.remove();
+      frame = null;
+      transcript.hidden = composerBox.hidden = Boolean(url);
+      if (url) {
+        frame = document.createElement("iframe");
+        frame.className = "plugin-frame";
+        frame.title = pages.find((page) => page.url === url).title;
+        frame.src = url;
+        transcript.after(frame);
+      }
+      renderPages();
+    }
+
+    async function loadPages() {
+      try {
+        const { plugins } = await api.extensions();
+        pages = plugins.flatMap((plugin) => plugin.pages.map((page) => ({ ...page, plugin: plugin.name })));
+      } catch (error) {
+        console.warn("plugin pages unavailable", error);
+        return;
+      }
+      if (openPage && !pages.some((page) => page.url === openPage)) setPage(null);
+      else renderPages();
+    }
+
     function renderTitle() {
       const current = sessions.find((s) => s.id === sessionId);
       document.title = current ? `${current.title} · zro` : "zro";
+    }
+
+    // Folder name, with its parent too when another saved folder shares the name.
+    function folderLabel(path, paths) {
+      const parts = path.split(/[\\/]/).filter(Boolean);
+      const name = parts.at(-1) ?? path;
+      const shared = paths.filter((other) => other.split(/[\\/]/).filter(Boolean).at(-1) === name).length > 1;
+      return shared && parts.length > 1 ? `${parts.at(-2)}/${name}` : name;
+    }
+
+    // Always shows the current chat's folder, even one that is no longer in the saved list.
+    function renderWorkspace() {
+      const current = sessions.find((s) => s.id === sessionId)?.workspace ?? "";
+      const paths = current && !folders.includes(current) ? [...folders, current] : folders;
+      folderSelect.setOptions([
+        { value: "", label: "No folder" },
+        ...paths.map((path) => ({ value: path, label: folderLabel(path, paths), title: path })),
+      ]);
+      folderSelect.setValue(current);
+    }
+
+    async function loadFolders() {
+      try {
+        folders = (await api.workspaces()).workspaces;
+      } catch (error) {
+        console.warn("folder list unavailable", error);
+      }
+      renderWorkspace();
+    }
+
+    // The chat's own provider and model; a new or old chat falls back to the defaults.
+    function currentChoice() {
+      const session = sessions.find((s) => s.id === sessionId);
+      const provider = session?.provider || providers.find((p) => p.default)?.id || "";
+      return picked ?? modelValue(provider, session?.model || defaultModel);
+    }
+
+    // One group per provider, each with its models; the current model is added if the list lacks it.
+    function renderModels() {
+      const choice = currentChoice();
+      const now = parseModel(choice);
+      modelSelect.setOptions(
+        providers.map((p) => {
+          const names = modelLists[p.id] ?? [];
+          const shown = p.id === now.provider && now.model && !names.includes(now.model) ? [...names, now.model] : names;
+          return {
+            group: p.default ? `${p.name} (default)` : p.name,
+            options: shown.length ? shown.map((m) => ({ value: modelValue(p.id, m), label: m })) : [NO_MODELS],
+          };
+        }),
+      );
+      modelSelect.setValue(choice);
+    }
+
+    async function loadModelList(provider) {
+      modelLists[provider.id] = await api.models(provider.id).catch(() => []);
+      renderModels();
+    }
+
+    // The providers show at once; each one's models fill in as they arrive.
+    async function loadModels() {
+      try {
+        [providers, { model: defaultModel }] = await Promise.all([api.providers(), api.config()]);
+      } catch (error) {
+        console.warn("providers unavailable", error);
+        return;
+      }
+      modelLists = {};
+      renderModels();
+      await Promise.all(providers.map(loadModelList));
+    }
+
+    async function changeFolder() {
+      if (!sessionId) return;
+      try {
+        await api.setChatWorkspace(sessionId, folderSelect.getValue());
+        await loadSessions();
+      } catch (error) {
+        window.alert(error.message);
+        renderWorkspace();
+      }
     }
 
     function label(text) {
@@ -124,10 +269,6 @@ const zroChat = (() => {
       return article;
     }
 
-    function turnCount() {
-      return turns.querySelectorAll("article").length;
-    }
-
     function nearBottom() {
       return transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 120;
     }
@@ -162,26 +303,31 @@ const zroChat = (() => {
       if (sessionId && !sessions.some((s) => s.id === sessionId)) remember(null);
       renderList();
       renderTitle();
+      renderWorkspace();
+      renderModels();
     }
 
+    // Shows a chat from the server. If a turn is still running there (this tab started it,
+    // another tab did, or the page was refreshed), follows it from its start.
     async function openSession(id) {
-      // A reply belongs to the chat it was started in, so it keeps writing there.
+      const token = ++run;
+      picked = null;
       remember(id);
-      if (draft?.sessionId === id) {
-        turns.replaceChildren();
-        turns.append(...renderThread(draft.prior));
-        turns.append(draft.reply);
-        $("empty-state").hidden = true;
-      } else {
-        renderMessages(await api.messages(id));
-      }
+      const { messages, running } = await api.messages(id);
+      if (token !== run) return;
+      renderMessages(messages);
+      setBusy(running);
       renderList();
       renderTitle();
+      renderWorkspace();
+      renderModels();
       composer.focus();
+      if (running) await follow(id, token);
     }
 
     async function startEmptySession() {
       const { session_id: id } = await api.newSession();
+      picked = null;
       remember(id);
       await loadSessions();
       renderMessages([]);
@@ -210,86 +356,89 @@ const zroChat = (() => {
       composer.style.height = `${Math.min(composer.scrollHeight, 200)}px`;
     }
 
-    async function submit() {
-      const text = composer.value.trim();
-      if (!text || streaming) return;
-      const target = await ensureSession();
-      composer.value = "";
-      autosize();
-
-      const prior = turnCount() ? await api.messages(target) : [];
-      turns.append(turnElement("user", text));
-      $("empty-state").hidden = true;
-
+    // Writes a running turn into the transcript as its events arrive.
+    async function follow(id, token) {
       const reply = bubble();
       reply.body.classList.add("caret");
       reply.body.textContent = "…";
-      turns.append(reply.article);
-      scrollDown(true);
-
-      streaming = { sessionId: target };
-      draft = { sessionId: target, prior, reply: reply.article, inner: reply.inner, body: reply.body, text: "" };
+      let text = "";
+      let failed = false;
+      let started = false;
       setBusy(true);
-
       try {
-        for await (const event of streamReply({ sessionId: target, message: text, model: modelSelect.value })) {
-          if (event.type === "error") {
-            draft.text = draft.text ? `${draft.text}\n\nError: ${event.data}` : `Error: ${event.data}`;
-            reply.body.classList.remove("caret");
-            reply.body.textContent = draft.text;
-            break;
-          }
-          if (event.type === "tool") {
+        for await (const event of followTurn(id)) {
+          if (token !== run) return;
+          if (event.type === "user") {
+            started = true;
+            turns.append(turnElement("user", event.data), reply.article);
+            $("empty-state").hidden = true;
+          } else if (event.type === "tool") {
             // The call lands at the top of the bubble that is being written.
-            const call = JSON.parse(event.data);
-            reply.inner.insertBefore(toolNote(`${call.name} ${call.args}`), reply.body);
-            scrollDown();
-            continue;
+            reply.inner.insertBefore(toolNote(`${event.data.name} ${event.data.args}`), reply.body);
+          } else if (event.type === "delta") {
+            text += event.data;
+            reply.body.innerHTML = render(text);
+          } else if (event.type === "error") {
+            failed = true;
+            text = text ? `${text}\n\nError: ${event.data}` : `Error: ${event.data}`;
+            reply.body.textContent = text;
           }
-          if (event.type !== "delta") continue;
-          draft.text += event.data;
-          reply.body.innerHTML = render(draft.text);
           scrollDown();
         }
       } catch (error) {
-        draft.text = draft.text || `Error: ${error.message}`;
-        reply.body.textContent = draft.text;
+        failed = true;
+        text = text || `Error: ${error.message}`;
+        reply.body.textContent = text;
       } finally {
-        reply.body.classList.remove("caret");
-        if (draft.text) {
-          reply.body.innerHTML = render(draft.text);
-          if (draft.text.startsWith("Error: ")) reply.body.classList.add("error");
-        } else {
-          reply.body.textContent = "Error: the reply was empty.";
-          reply.body.classList.add("error");
+        if (token === run && !started) {
+          // Nothing to follow: the turn ended before we got to it, so it is already saved.
+          setBusy(false);
+          await openSession(id).catch(() => {});
+        } else if (token === run) {
+          reply.body.classList.remove("caret");
+          if (!text) {
+            failed = true;
+            reply.body.textContent = "Error: the reply was empty.";
+          } else if (!failed) {
+            reply.body.innerHTML = render(text);
+          }
+          if (failed) reply.body.classList.add("error");
+          setBusy(false);
+          await loadSessions();
         }
-        streaming = null;
-        draft = null;
-        setBusy(false);
-        await loadSessions();
       }
+    }
+
+    async function submit() {
+      const text = composer.value.trim();
+      if (!text || send.disabled) return;
+      const { provider, model } = parseModel(currentChoice());
+      const target = await ensureSession();
+      composer.value = "";
+      autosize();
+      try {
+        await api.send({ session_id: target, message: text, provider: provider || undefined, model: model || undefined });
+        picked = null;
+      } catch (error) {
+        // Most often the chat is already answering elsewhere: keep the text and show that turn.
+        composer.value = text;
+        autosize();
+        window.alert(error.message);
+        await openSession(target);
+        return;
+      }
+      await follow(target, ++run);
     }
 
     async function cancel() {
-      if (!streaming) return;
-      await api.cancel(streaming.sessionId).catch(() => {});
-    }
-
-    async function loadModels() {
-      const current = modelSelect.value;
-      try {
-        const models = await api.models();
-        modelSelect.replaceChildren(new Option("default", ""));
-        for (const model of models) modelSelect.append(new Option(model, model));
-        if (current) modelSelect.value = current;
-      } catch (error) {
-        modelSelect.replaceChildren(new Option("default", ""));
-        console.warn("model list unavailable", error);
-      }
+      if (!send.disabled || !sessionId) return;
+      await api.cancel(sessionId).catch(() => {});
     }
 
     function wire() {
       void loadModels();
+      void loadFolders();
+      void loadPages();
 
       chatList.addEventListener("click", async (event) => {
         const button = event.target.closest("button");
@@ -316,12 +465,25 @@ const zroChat = (() => {
           }
           return;
         }
-        if (id) await openSession(id);
+        if (!id) return;
+        setPage(null);
+        await openSession(id);
       });
 
-      $("new-chat").addEventListener("click", () => startEmptySession());
+      pageList.addEventListener("click", (event) => {
+        const button = event.target.closest("button");
+        if (button) setPage(button.dataset.url);
+      });
+      $("new-chat").addEventListener("click", () => {
+        setPage(null);
+        return startEmptySession();
+      });
       $("open-settings").addEventListener("click", () => {
         location.hash = "#settings";
+      });
+      // A hidden tab may have lost its connection or missed another tab's turn.
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden && sessionId && !root.hidden) void openSession(sessionId);
       });
       send.addEventListener("click", submit);
       stop.addEventListener("click", cancel);
@@ -356,13 +518,7 @@ const zroChat = (() => {
         else await openSession(sessionId);
       },
       async refreshWorkspace() {
-        try {
-          const config = await api.config();
-          const folder = config.workspace ?? "No workspace";
-          modelSelect.title = `Workspace: ${folder}`;
-        } catch {
-          modelSelect.title = "Workspace: no folder";
-        }
+        await Promise.all([loadModels(), loadFolders(), loadSessions(), loadPages()]);
       },
     };
   }

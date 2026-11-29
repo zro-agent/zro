@@ -1,216 +1,480 @@
-// Settings view: three flat sections on one scrolling page, no tabs.
+// Settings view: one tab per section, each saved on its own.
 const zroSettings = (() => {
-  const SECTIONS = ["provider", "workspace", "agent"];
+  const SECTIONS = ["provider", "workspace", "agent", "tools", "plugins"];
+  const TAB_KEY = "zro.settings.tab";
+  const LIMIT = 20000; // validate_agent_settings in src/backend/agent/mod.rs
+
+  function say(section, message, error = false) {
+    const status = section.querySelector(".status");
+    status.textContent = message;
+    status.classList.toggle("error", error);
+  }
+
+  // A row with a code-styled name, optional extra nodes after it, and a dim detail line.
+  function row(name, detail, extras = []) {
+    const item = document.createElement("li");
+    item.className = "tool-row";
+    const code = document.createElement("code");
+    code.textContent = name;
+    const text = document.createElement("span");
+    text.textContent = detail;
+    item.append(code, ...extras, text);
+    return item;
+  }
+
+  function badge(label, title, quiet = false) {
+    const chip = document.createElement("span");
+    chip.className = quiet ? "badge quiet" : "badge";
+    chip.textContent = label;
+    if (title) chip.title = title;
+    return chip;
+  }
+
+  function fillList(list, items, empty) {
+    if (items.length) return list.replaceChildren(...items);
+    const item = document.createElement("li");
+    item.className = "empty-row";
+    item.textContent = empty;
+    list.replaceChildren(item);
+  }
+
+  function actionButton(label, onClick) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.addEventListener("click", onClick);
+    return button;
+  }
+
+  // Runs one section's loader so a failure is shown there and the others still load.
+  async function attempt(section, work) {
+    try {
+      await work();
+    } catch (error) {
+      say(section, error.message, true);
+    }
+  }
+
+  // A form that knows what the server last gave it: Save lights up only when a field
+  // differs, Revert goes back to it. Fields are matched to data by their name.
+  function bindForm(form, submit, onSync = () => {}) {
+    const save = form.querySelector(".primary");
+    const snapshot = () => JSON.stringify([...new FormData(form)]);
+    let data = {};
+    let baseline = "";
+    const sync = () => {
+      save.disabled = snapshot() === baseline;
+      onSync();
+    };
+    // Puts values into the fields without calling them saved, so Save lights up.
+    function set(next) {
+      for (const field of form.elements) if (field.name in next) field.value = next[field.name] ?? "";
+      sync();
+    }
+    function fill(next) {
+      data = next;
+      set(next);
+      baseline = snapshot();
+      sync();
+    }
+    form.addEventListener("input", () => {
+      say(form, "");
+      sync();
+    });
+    form.querySelector("[data-revert]").addEventListener("click", () => {
+      say(form, "");
+      fill(data);
+    });
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      save.disabled = true;
+      say(form, "Saving…");
+      try {
+        await submit(Object.fromEntries(new FormData(form)), fill);
+        say(form, "Saved.");
+      } catch (error) {
+        say(form, error.message, true);
+        sync();
+      }
+    });
+    return { fill, set, isDirty: () => snapshot() !== baseline };
+  }
 
   async function create({ onSaved } = {}) {
     const { api } = zroApi;
     const root = await zroFragments.load("settings");
-
-    const body = root.querySelector("#settings-body");
-    const toastBox = root.querySelector("#settings-toast");
-    const sections = await Promise.all(SECTIONS.map((name) => zroFragments.load(name)));
-    body.append(...sections);
-
+    root.querySelector("#settings-body").append(
+      ...(await Promise.all(SECTIONS.map((name) => zroFragments.load(name)))),
+    );
     const $ = (id) => root.querySelector(`#${id}`);
+
+    // ---- providers and the default model
+    const providerList = $("provider-list");
+    const providerBar = $("provider-bar");
+    const providerForm = $("provider-form");
+    const nameInput = $("provider-name");
     const urlInput = $("provider-url");
     const keyInput = $("provider-key");
-    const modelInput = $("provider-model");
     const fetchButton = $("refresh-models");
-    const modelCount = $("model-count");
-    const saveProvider = $("save-provider");
-    const pathInput = $("workspace-path");
-    const upButton = $("workspace-up");
-    const useButton = $("workspace-use");
-    const entries = $("workspace-entries");
-    const toolList = $("tool-list");
-    const pluginList = $("plugin-list");
-    const pluginCount = $("plugin-count");
-    const reloadButton = $("reload-extensions");
-    const nameInput = $("agent-name");
-    const descriptionInput = $("agent-description");
-    const instructionsInput = $("agent-instructions");
-    const saveAgent = $("save-agent");
+    const modelHint = $("model-hint");
+    const modelForm = $("model-form");
+    const modelInput = zroDropdown.create({
+      label: "Default model",
+      editable: true,
+      attrs: { name: "model", required: true },
+    });
+    $("model-dropdown").replaceWith(modelInput.element);
+    let providers = [];
+    let editing = null; // id of the provider in the form, or null when adding
 
-    let maskedKey = "";
-    let browsing = "~";
-    let toastTimer = null;
-
-    function toast(message, kind = "ok") {
-      toastBox.textContent = message;
-      toastBox.classList.toggle("error", kind === "error");
-      toastBox.hidden = false;
-      clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => {
-        toastBox.hidden = true;
-      }, 2600);
-    }
-
-    async function loadConfig() {
-      const config = await api.config();
-      urlInput.value = config.provider_url ?? "";
-      modelInput.value = config.openai_model ?? "";
-      keyInput.value = config.openai_api_key ?? "";
-      maskedKey = config.openai_api_key ?? "";
-      pathInput.value = config.workspace ?? "";
-      browsing = config.workspace ?? "~";
-    }
-
-    async function loadAgent() {
-      const agentConfig = await api.mainAgent();
-      nameInput.value = agentConfig.name ?? "";
-      descriptionInput.value = agentConfig.description ?? "";
-      instructionsInput.value = agentConfig.instructions ?? "";
-    }
-
-    async function browse(path) {
-      try {
-        const listing = await api.browse(path);
-        browsing = listing.path;
-        pathInput.value = listing.path;
-        entries.replaceChildren();
-        for (const entry of listing.entries) {
-          const item = document.createElement("li");
-          const button = document.createElement("button");
-          const marker = document.createElement("span");
-          marker.textContent = entry.directory ? "▸" : "·";
-          const name = document.createElement("span");
-          name.textContent = entry.name;
-          button.append(marker, name);
-          if (entry.directory) button.addEventListener("click", () => browse(`${listing.path}/${entry.name}`));
-          else button.disabled = true;
-          item.append(button);
-          entries.append(item);
-        }
-      } catch (error) {
-        toast(error.message, "error");
-      }
-    }
-
-    async function loadTools() {
-      try {
-        const tools = await api.tools();
-        toolList.replaceChildren();
-        for (const tool of tools) {
-          const item = document.createElement("li");
-          item.className = "tool-row";
-          const name = document.createElement("code");
-          name.textContent = tool.name;
-          const description = document.createElement("span");
-          description.textContent = tool.description;
-          item.append(name, description);
-          toolList.append(item);
-        }
-      } catch (error) {
-        toast(error.message, "error");
-      }
-    }
-
-    async function loadPlugins(listing) {
-      const loaded = listing ?? (await api.extensions());
-      pluginCount.textContent = loaded.tools.length
-        ? `${loaded.tools.length} tools, ${loaded.plugins.length} plugins`
-        : "no plugin tools yet";
-      pluginList.replaceChildren();
-      for (const plugin of loaded.plugins) {
-        const item = document.createElement("li");
-        item.className = "tool-row";
-        const name = document.createElement("code");
-        name.textContent = plugin.name;
-        const detail = document.createElement("span");
-        detail.textContent = [
-          plugin.tools.length ? `tools: ${plugin.tools.join(", ")}` : "no tools",
-          plugin.hooks.length ? `hooks: ${plugin.hooks.join(", ")}` : "no hooks",
-        ].join(" · ");
-        item.append(name, detail);
-        pluginList.append(item);
-      }
-    }
-
-    reloadButton.addEventListener("click", async () => {
-      reloadButton.disabled = true;
-      try {
-        // Rebuilding an agent starts processes, so give it room before giving up.
-        const listing = await api.reloadExtensions();
-        await loadPlugins(listing);
-        await Promise.all([loadTools(), onSaved?.()]);
-        toast("Plugins reloaded");
-      } catch (error) {
-        toast(error.message, "error");
-      } finally {
-        reloadButton.disabled = false;
-      }
+    const model = bindForm(modelForm, async (values, fill) => {
+      await api.saveConfig({ model: values.model.trim() });
+      fill(await api.config());
+      await onSaved?.();
     });
 
-    saveProvider.addEventListener("click", async () => {
-      const key = keyInput.value;
-      const request = {
-        provider_url: urlInput.value.trim(),
-        openai_model: modelInput.value.trim(),
-      };
-      if (key && key !== maskedKey) request.openai_api_key = key;
-      try {
-        await api.saveConfig(request);
-        await loadConfig();
+    // Shows a new provider list; the default model's suggestions follow the default provider.
+    async function showProviders(next) {
+      providers = next;
+      providerList.replaceChildren(...providers.map(providerRow));
+      const models = await api.models();
+      modelInput.setOptions(models.map((id) => ({ value: id, label: id })));
+    }
+
+    function providerRow(provider) {
+      const item = document.createElement("li");
+      item.className = provider.default ? "provider-card is-default" : "provider-card";
+      const info = document.createElement("div");
+      info.className = "folder-info";
+      const name = document.createElement("strong");
+      name.textContent = provider.name;
+      if (provider.default) {
+        const badge = document.createElement("span");
+        badge.className = "badge";
+        badge.textContent = "default";
+        name.append(badge);
+      }
+      const url = document.createElement("span");
+      url.textContent = provider.base_url;
+      const key = document.createElement("span");
+      key.textContent = provider.api_key ? `Key ${provider.api_key}` : "No key";
+      info.append(name, url, key);
+      const actions = document.createElement("div");
+      actions.className = "card-actions";
+      actions.append(actionButton("Edit", () => openForm(provider)));
+      if (!provider.default) {
+        actions.append(actionButton("Make default", () => changeProviders(() => api.makeDefaultProvider(provider.id), "Default provider updated.")));
+      }
+      const remove = actionButton("Remove", () => removeProvider(provider));
+      remove.disabled = providers.length < 2;
+      actions.append(remove);
+      item.append(info, actions);
+      return item;
+    }
+
+    // Applies one change to the provider list, then tells the chat view to reload its providers.
+    async function changeProviders(request, done) {
+      say(providerBar, "Saving…");
+      await attempt(providerBar, async () => {
+        await showProviders(await request());
         await onSaved?.();
-        toast("Provider saved");
+        say(providerBar, done);
+      });
+    }
+
+    function removeProvider({ id, name }) {
+      if (!window.confirm(`Remove provider "${name}"? Chats using it will have to switch.`)) return;
+      if (editing === id) closeForm();
+      void changeProviders(() => api.removeProvider(id), "Provider removed.");
+    }
+
+    function openForm(provider = null) {
+      editing = provider?.id ?? null;
+      providerForm.reset();
+      $("provider-form-title").textContent = provider ? `Edit ${provider.name}` : "Add provider";
+      nameInput.value = provider?.name ?? "";
+      urlInput.value = provider?.base_url ?? "";
+      $("key-hint").textContent = !provider
+        ? "Optional for local endpoints."
+        : provider.api_key
+          ? `Saved key ${provider.api_key}. Leave blank to keep it.`
+          : "No key saved yet.";
+      setKeyShown(false);
+      modelHint.textContent = "";
+      say(providerForm, "");
+      providerForm.hidden = false;
+      nameInput.focus();
+    }
+
+    function closeForm() {
+      providerForm.hidden = true;
+      editing = null;
+    }
+
+    function setKeyShown(show) {
+      const toggle = $("toggle-key");
+      keyInput.type = show ? "text" : "password";
+      toggle.textContent = show ? "Hide" : "Show";
+      toggle.setAttribute("aria-pressed", String(show));
+    }
+
+    $("toggle-key").addEventListener("click", () => setKeyShown(keyInput.type === "password"));
+    $("provider-add").addEventListener("click", () => openForm());
+    $("provider-cancel").addEventListener("click", closeForm);
+
+    providerForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      // The server only ever returns a masked key; a blank field means "keep the saved one".
+      const body = { name: nameInput.value.trim(), base_url: urlInput.value.trim() };
+      if (keyInput.value) body.api_key = keyInput.value;
+      say(providerForm, "Saving…");
+      try {
+        await showProviders(await (editing === null ? api.addProvider(body) : api.saveProvider(editing, body)));
+        await onSaved?.();
+        closeForm();
+        say(providerBar, "Provider saved.");
       } catch (error) {
-        toast(error.message, "error");
+        say(providerForm, error.message, true);
       }
     });
 
     fetchButton.addEventListener("click", async () => {
+      if (!urlInput.reportValidity()) return;
+      const request = { provider_url: urlInput.value.trim() };
+      if (editing !== null) request.provider = editing; // lets the server use the saved key
+      if (keyInput.value) request.api_key = keyInput.value;
+      fetchButton.disabled = true;
+      modelHint.classList.remove("error");
+      modelHint.textContent = "Fetching models…";
       try {
-        const models = await api.models();
-        modelCount.textContent = models.length
-          ? `${models.length} models: ${models.slice(0, 4).join(", ")}…`
-          : "the endpoint returned no models";
+        const models = await api.probeModels(request);
+        modelHint.textContent = models.length ? `${models.length} models found.` : "The endpoint returned no models.";
       } catch (error) {
-        modelCount.textContent = error.message;
+        modelHint.textContent = error.message;
+        modelHint.classList.add("error");
+      } finally {
+        fetchButton.disabled = false;
       }
     });
 
-    upButton.addEventListener("click", () => {
-      const parent = browsing.replace(/\/[^/]+\/?$/, "") || "/";
-      void browse(parent);
-    });
+    // ---- workspace folders
+    const workspace = $("section-workspace");
+    const pathInput = $("workspace-path");
+    const entries = $("workspace-entries");
+    const upButton = $("workspace-up");
+    const addButton = $("workspace-add");
+    let folders = { workspaces: [], default: null };
+    let browsing = "";
 
-    useButton.addEventListener("click", async () => {
-      try {
-        await api.saveConfig({ workspace: pathInput.value.trim() });
+    const baseName = (path) => path.replace(/\/+$/, "").split("/").pop() || "/";
+
+    function savedRow(path) {
+      const isDefault = path === folders.default;
+      const item = document.createElement("li");
+      item.className = "folder-row";
+      const info = document.createElement("div");
+      info.className = "folder-info";
+      const name = document.createElement("strong");
+      name.textContent = baseName(path);
+      if (isDefault) {
+        const badge = document.createElement("span");
+        badge.className = "badge";
+        badge.textContent = "default";
+        name.append(badge);
+      }
+      const full = document.createElement("span");
+      full.textContent = path;
+      info.append(name, full);
+      item.append(info);
+      if (!isDefault) item.append(folderAction("Make default", () => api.setDefaultWorkspace(path), "Default folder updated."));
+      item.append(folderAction("Remove", () => api.removeWorkspace(path), "Folder removed."));
+      return item;
+    }
+
+    const folderAction = (label, request, done) => actionButton(label, () => change(request, done));
+
+    function showFolders(next) {
+      folders = next;
+      fillList($("workspace-saved"), folders.workspaces.map(savedRow), "No folders yet. Add one below.");
+      addButton.disabled = !browsing || folders.workspaces.includes(browsing);
+    }
+
+    // Applies one change to the saved list, then tells the chat view to reload its folders.
+    async function change(request, done) {
+      say(workspace, "Saving…");
+      await attempt(workspace, async () => {
+        showFolders(await request());
         await onSaved?.();
-        toast("Workspace set; the next turn uses it");
-      } catch (error) {
-        toast(error.message, "error");
+        say(workspace, done);
+      });
+    }
+
+    function folderRow(path, entry) {
+      const item = document.createElement("li");
+      if (!entry.directory) {
+        item.className = "file";
+        item.textContent = entry.name;
+        return item;
       }
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = `▸ ${entry.name}`;
+      button.addEventListener("click", () => browse(`${path.replace(/\/$/, "")}/${entry.name}`));
+      item.append(button);
+      return item;
+    }
+
+    async function browse(path) {
+      await attempt(workspace, async () => {
+        const listing = await api.browse(path);
+        browsing = listing.path;
+        pathInput.value = browsing;
+        fillList(entries, listing.entries.map((entry) => folderRow(browsing, entry)), "Empty folder.");
+        upButton.disabled = browsing === "/";
+        addButton.disabled = folders.workspaces.includes(browsing);
+        say(workspace, "");
+      });
+    }
+
+    $("workspace-open").addEventListener("submit", (event) => {
+      event.preventDefault();
+      void browse(pathInput.value.trim());
     });
 
-    saveAgent.addEventListener("click", async () => {
-      try {
-        await api.saveMainAgent({
-          name: nameInput.value,
-          description: descriptionInput.value,
-          instructions: instructionsInput.value,
-        });
-        toast("Agent saved");
-      } catch (error) {
-        toast(error.message, "error");
-      }
+    upButton.addEventListener("click", () => browse(browsing.replace(/\/[^/]+\/?$/, "") || "/"));
+
+    addButton.addEventListener("click", () => change(() => api.addWorkspace(browsing), "Folder added."));
+
+    // ---- agent instructions
+    const agentForm = $("section-agent");
+    const instructions = $("agent-instructions");
+    const agent = bindForm(
+      agentForm,
+      async (values, fill) => {
+        await api.saveMainAgent(values);
+        fill(await api.mainAgent());
+      },
+      () => {
+        // Code points, like the backend's chars().count(); maxlength would count UTF-16 units.
+        const length = [...instructions.value].length;
+        $("agent-count").textContent = `${length.toLocaleString("en")} / ${LIMIT.toLocaleString("en")} characters`;
+        instructions.setCustomValidity(length > LIMIT ? `At most ${LIMIT.toLocaleString("en")} characters.` : "");
+      },
+    );
+
+    $("agent-reset").addEventListener("click", () =>
+      attempt(agentForm, async () => {
+        agent.set(await api.agentDefaults());
+        say(agentForm, "Defaults loaded. Save to keep them.");
+      }),
+    );
+
+    // ---- tools and plugins
+    const tools = $("section-tools");
+    const plugins = $("section-plugins");
+    const reloadButton = $("reload-extensions");
+
+    const DEFERRED_HINT = "Not listed up front: the model finds it with tool_search and runs it with use_tool.";
+
+    function toolRow(tool) {
+      const chips = [badge(tool.source, "", true)];
+      if (tool.deferred) chips.push(badge("deferred", DEFERRED_HINT));
+      return row(tool.name, tool.description, chips);
+    }
+
+    // Built-ins first, then plugins in the order the API gave them.
+    const builtInFirst = (list) => [...list.filter((t) => t.source === "built-in"), ...list.filter((t) => t.source !== "built-in")];
+
+    const loadTools = () =>
+      attempt(tools, async () => {
+        fillList($("tool-list"), builtInFirst(await api.tools()).map(toolRow), "No tools.");
+      });
+
+    function pageLink(page) {
+      const link = document.createElement("a");
+      link.href = page.url;
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.textContent = `${page.title} ↗`;
+      return link;
+    }
+
+    function showPlugins(loaded, toolList) {
+      const deferred = new Set(toolList.filter((t) => t.deferred).map((t) => t.name));
+      const name = (tool) => (deferred.has(tool) ? `${tool} (deferred)` : tool);
+      const detail = (plugin) =>
+        [
+          plugin.tools.length ? `tools: ${plugin.tools.map(name).join(", ")}` : "no tools",
+          plugin.hooks.length ? `hooks: ${plugin.hooks.join(", ")}` : "no hooks",
+        ].join(" · ");
+      const item = (plugin) => row(plugin.name, detail(plugin), (plugin.pages ?? []).map(pageLink));
+      fillList($("plugin-list"), loaded.plugins.map(item), "No plugins loaded.");
+    }
+
+    const loadPlugins = () =>
+      attempt(plugins, async () => showPlugins(...(await Promise.all([api.extensions(), api.tools()]))));
+
+    reloadButton.addEventListener("click", async () => {
+      reloadButton.disabled = true;
+      say(plugins, "Reloading…");
+      // Rebuilding an agent starts processes, so this can take a moment.
+      await attempt(plugins, async () => {
+        const loaded = await api.reloadExtensions();
+        showPlugins(loaded, await api.tools());
+        await Promise.all([loadTools(), onSaved?.()]);
+        say(plugins, `Loaded ${loaded.plugins.length} plugins, ${loaded.tools.length} tools.`);
+      });
+      reloadButton.disabled = false;
     });
 
-    root.querySelector("#close-settings").addEventListener("click", () => {
+    // ---- page chrome
+    const tabs = [...root.querySelectorAll("[data-tab]")];
+    function openTab(id) {
+      if (!tabs.some((tab) => tab.dataset.tab === id)) id = tabs[0].dataset.tab;
+      for (const tab of tabs) {
+        const active = tab.dataset.tab === id;
+        tab.setAttribute("aria-selected", active);
+        tab.tabIndex = active ? 0 : -1;
+        $(tab.dataset.tab).hidden = !active;
+      }
+      localStorage.setItem(TAB_KEY, id);
+    }
+    root.querySelector(".tabs").addEventListener("click", (event) => {
+      const id = event.target.dataset?.tab;
+      if (id) openTab(id);
+    });
+    // Arrow keys move between tabs, as in any tab bar.
+    root.querySelector(".tabs").addEventListener("keydown", (event) => {
+      const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+      if (!step) return;
+      const next = tabs[(tabs.indexOf(document.activeElement) + step + tabs.length) % tabs.length];
+      openTab(next.dataset.tab);
+      next.focus();
+    });
+    openTab(localStorage.getItem(TAB_KEY));
+
+    $("close-settings").addEventListener("click", () => {
       location.hash = "";
+    });
+
+    window.addEventListener("beforeunload", (event) => {
+      if (model.isDirty() || agent.isDirty()) event.preventDefault();
     });
 
     return {
       root,
       async show() {
-        try {
-          await loadConfig();
-          await loadAgent();
-          await Promise.all([browse(browsing), loadTools(), loadPlugins()]);
-        } catch (error) {
-          toast(error.message, "error");
-        }
+        await Promise.all([
+          attempt(providerBar, async () => {
+            await showProviders(await api.providers());
+            model.fill(await api.config());
+          }),
+          attempt(workspace, async () => showFolders(await api.workspaces())),
+          attempt(agentForm, async () => agent.fill(await api.mainAgent())),
+          loadTools(),
+          loadPlugins(),
+        ]);
+        await browse(folders.default || "~");
       },
     };
   }

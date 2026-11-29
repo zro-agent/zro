@@ -2,9 +2,10 @@
 //! with three JSONL messages over stdin/stdout.
 //!
 //! A plugin may answer three things, and nothing else:
-//!   {"type":"init"}                                     -> name, tools, hooks
+//!   {"type":"init"}                                     -> name, tools, hooks, pages
 //!   {"type":"event","event":"before_tool_call",...}      -> allow | block | modify
 //!   {"type":"tool","name":"...","args":{...}}           -> result | error
+//!   {"type":"rpc","payload":{...}}                      -> result | error   (from the plugin's own page)
 //!
 //! Everything a plugin can do to the harness goes through this file. A broken
 //! plugin is logged and ignored, never fatal: it cannot take the server down.
@@ -23,8 +24,17 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
-/// Longest a single request/reply pair may take. A silent plugin is a hung turn.
+/// Longest an event or a default tool call may take. A silent plugin is a hung turn.
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// Starting up may mean launching other programs, so `init` gets longer.
+const INIT_TIMEOUT: Duration = Duration::from_secs(30);
+/// The most a plugin may ask for per tool call with `timeout` in its `init` reply.
+const MAX_TOOL_SECONDS: u64 = 300;
+
+/// The two tools that stand in for deferred ones; the agent recognises them by name.
+pub const TOOL_SEARCH: &str = "tool_search";
+pub const USE_TOOL: &str = "use_tool";
+const SEARCH_LIMIT: usize = 10;
 
 /// A tool a plugin declared in its `init` reply.
 #[derive(Debug, Clone, Deserialize)]
@@ -35,6 +45,18 @@ pub struct PluginTool {
     /// JSON Schema the model must follow; omitted means free-form arguments.
     #[serde(default)]
     pub parameters: Option<Value>,
+    /// Not shown to the model up front: it finds the tool with `tool_search` and runs it
+    /// with `use_tool`. For plugins with many tools, so they do not fill the prompt.
+    #[serde(default)]
+    pub deferred: bool,
+}
+
+/// A page a plugin serves from its `web/` folder, linked from the chat sidebar.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginPage {
+    pub title: String,
+    /// File inside the plugin's `web/` folder.
+    pub path: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -45,12 +67,25 @@ struct InitReply {
     tools: Vec<PluginTool>,
     #[serde(default)]
     hooks: Vec<String>,
+    #[serde(default)]
+    pages: Vec<PluginPage>,
+    /// Seconds a tool call or `rpc` may take; the default is 10.
+    #[serde(default)]
+    timeout: Option<u64>,
 }
 
 #[derive(Deserialize)]
 struct ToolReply {
     #[serde(default)]
     result: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RpcReply {
+    #[serde(default)]
+    result: Option<Value>,
     #[serde(default)]
     error: Option<String>,
 }
@@ -73,7 +108,7 @@ struct Process {
 }
 
 impl Process {
-    async fn call(&mut self, message: &Value) -> Result<String> {
+    async fn call(&mut self, message: &Value, limit: Duration) -> Result<String> {
         let mut line = message.to_string();
         line.push('\n');
         let io = async {
@@ -85,9 +120,9 @@ impl Process {
                 None => bail!("plugin closed its output"),
             }
         };
-        tokio::time::timeout(CALL_TIMEOUT, io)
+        tokio::time::timeout(limit, io)
             .await
-            .map_err(|_| anyhow!("plugin did not answer within {CALL_TIMEOUT:?}"))?
+            .map_err(|_| anyhow!("plugin did not answer within {limit:?}"))?
     }
 }
 
@@ -97,12 +132,15 @@ pub struct Extension {
     dir: PathBuf,
     tools: Vec<PluginTool>,
     hooks: Vec<String>,
+    pages: Vec<PluginPage>,
+    /// How long a tool call or `rpc` may take.
+    call_timeout: Duration,
     process: Mutex<Option<Process>>,
 }
 
 impl Extension {
     /// Starts the process and completes the `init` handshake, or explains why not.
-    async fn start(dir: PathBuf) -> Result<Self> {
+    pub(crate) async fn start(dir: PathBuf) -> Result<Self> {
         let (mut command, program) = launcher(&dir)?;
         command
             .current_dir(&dir)
@@ -122,7 +160,7 @@ impl Extension {
             stdout: BufReader::new(stdout).lines(),
         };
 
-        let reply = process.call(&json!({"type": "init"})).await?;
+        let reply = process.call(&json!({"type": "init"}), INIT_TIMEOUT).await?;
         let init: InitReply = serde_json::from_str(&reply)
             .with_context(|| format!("init reply is not valid: {}", truncate(&reply)))?;
         let name = if init.name.is_empty() {
@@ -130,12 +168,22 @@ impl Extension {
         } else {
             init.name
         };
+        // Pages live at /ext/<name>/, so a name that is not URL-safe cannot serve any.
+        let url_safe = name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+        let pages = if url_safe || init.pages.is_empty() {
+            init.pages
+        } else {
+            tracing::warn!(plugin = %name, "Plugin name is not URL-safe (letters, digits, . _ -); its pages are not served");
+            Vec::new()
+        };
         tracing::info!(plugin = %name, tools = init.tools.len(), "Plugin ready");
         Ok(Self {
             name,
             dir,
             tools: init.tools,
             hooks: init.hooks,
+            pages,
+            call_timeout: init.timeout.map_or(CALL_TIMEOUT, |seconds| Duration::from_secs(seconds.clamp(1, MAX_TOOL_SECONDS))),
             process: Mutex::new(Some(process)),
         })
     }
@@ -145,7 +193,7 @@ impl Extension {
     async fn call_tool(&self, name: &str, args: Value) -> Result<String> {
         let mut process = take(&self.process)?;
         let reply = process
-            .call(&json!({"type": "tool", "name": name, "args": args}))
+            .call(&json!({"type": "tool", "name": name, "args": args}), self.call_timeout)
             .await;
         put(&self.process, process);
         let reply = reply?;
@@ -158,11 +206,30 @@ impl Extension {
         }
     }
 
+    /// Passes a request from the plugin's own web page to the plugin and returns its answer.
+    async fn rpc(&self, payload: Value) -> Result<Value> {
+        let mut process = take(&self.process)?;
+        let reply = process.call(&json!({"type": "rpc", "payload": payload}), self.call_timeout).await;
+        put(&self.process, process);
+        let reply = reply?;
+        let answer: RpcReply = serde_json::from_str(&reply)
+            .with_context(|| format!("rpc reply is not valid: {}", truncate(&reply)))?;
+        match (answer.result, answer.error) {
+            (_, Some(error)) => bail!("{error}"),
+            (Some(result), None) => Ok(result),
+            (None, None) => bail!("the plugin does not answer rpc requests"),
+        }
+    }
+
+    fn wants(&self, hook: &str) -> bool {
+        self.hooks.iter().any(|wanted| wanted == hook)
+    }
+
     /// Asks this plugin about one hook event.
     async fn event(&self, event: &str, payload: Value) -> Result<EventReply> {
         let mut process = take(&self.process)?;
         let reply = process
-            .call(&json!({"type": "event", "event": event, "payload": payload}))
+            .call(&json!({"type": "event", "event": event, "payload": payload}), CALL_TIMEOUT)
             .await;
         put(&self.process, process);
         let reply = reply?;
@@ -301,50 +368,117 @@ impl Extensions {
         self.plugins.iter().map(|plugin| plugin.name.clone()).collect()
     }
 
-    /// One `DynamicTool` per tool every plugin declared, bound to a live process.
+    /// One `DynamicTool` per tool a plugin declared and did not defer, bound to a live process.
     pub fn tools(&self) -> Vec<DynamicTool> {
-        let mut tools = Vec::new();
-        for plugin in self.plugins.iter() {
-            for declared in &plugin.tools {
-                let Ok(name) = ToolName::new(&declared.name) else {
-                    tracing::warn!(plugin = %plugin.name, tool = %declared.name, "Plugin tool name rejected");
-                    continue;
-                };
-                let description = if declared.description.is_empty() {
-                    format!("From the {} plugin.", plugin.name)
-                } else {
-                    declared.description.clone()
-                };
-                let parameters = declared
-                    .parameters
-                    .clone()
-                    .unwrap_or_else(|| json!({"type": "object", "additionalProperties": true}));
-                let plugin = plugin.clone();
-                let tool_name = declared.name.clone();
-                tools.push(DynamicTool::new(
-                    name,
-                    description,
-                    parameters,
-                    move |args: Value| -> WasmBoxedFuture<
-                        'static,
-                        Result<ToolOutput, ToolExecutionError>,
-                    > {
-                        let plugin = plugin.clone();
-                        let tool_name = tool_name.clone();
-                        Box::pin(async move {
-                            match plugin.call_tool(&tool_name, args).await {
-                                Ok(result) => Ok(ToolOutput::text(result)),
-                                Err(error) => {
-                                    tracing::warn!(plugin = %plugin.name, tool = %tool_name, %error, "Plugin tool failed");
-                                    Err(ToolExecutionError::new(ToolErrorKind::Other, error.to_string()))
-                                }
-                            }
-                        })
-                    },
-                ));
+        let declared = self.plugins.iter().flat_map(|plugin| plugin.tools.iter().map(move |tool| (plugin, tool)));
+        declared
+            .filter(|(_, tool)| !tool.deferred)
+            .filter_map(|(plugin, tool)| plugin_tool(plugin, tool))
+            .collect()
+    }
+
+    /// Every tool every plugin declared, with the plugin it came from.
+    pub fn declared(&self) -> Vec<(String, PluginTool)> {
+        let declared = self.plugins.iter().flat_map(|plugin| plugin.tools.iter().map(move |tool| (plugin, tool)));
+        declared.map(|(plugin, tool)| (plugin.name.clone(), tool.clone())).collect()
+    }
+
+    fn deferred(&self) -> Vec<(&Arc<Extension>, &PluginTool)> {
+        let declared = self.plugins.iter().flat_map(|plugin| plugin.tools.iter().map(move |tool| (plugin, tool)));
+        declared.filter(|(_, tool)| tool.deferred).collect()
+    }
+
+    /// `tool_search` and `use_tool`, which stand in for the deferred tools. Empty when no
+    /// plugin deferred anything, so a plain setup shows the model nothing extra.
+    pub fn deferred_access(&self) -> Vec<DynamicTool> {
+        if self.deferred().is_empty() {
+            return Vec::new();
+        }
+        let search = self.clone();
+        let call = self.clone();
+        let object = |properties: Value, required: &[&str]| {
+            json!({"type": "object", "properties": properties, "required": required})
+        };
+        vec![
+            DynamicTool::new(
+                ToolName::new(TOOL_SEARCH).expect("constant name"),
+                "Find more tools by keyword. Returns each match's name, description and argument schema; run one with use_tool.",
+                object(json!({"query": {"type": "string", "description": "Words describing what you need; empty lists everything."}}), &[]),
+                move |args: Value| -> WasmBoxedFuture<'static, Result<ToolOutput, ToolExecutionError>> {
+                    let found = search.search(args["query"].as_str().unwrap_or_default());
+                    Box::pin(async move { Ok(ToolOutput::text(found)) })
+                },
+            ),
+            DynamicTool::new(
+                ToolName::new(USE_TOOL).expect("constant name"),
+                "Run a tool found with tool_search. Pass its exact name and arguments that match its schema.",
+                object(
+                    json!({"name": {"type": "string"}, "args": {"type": "object", "description": "Arguments for that tool."}}),
+                    &["name"],
+                ),
+                move |args: Value| -> WasmBoxedFuture<'static, Result<ToolOutput, ToolExecutionError>> {
+                    let call = call.clone();
+                    Box::pin(async move {
+                        let name = args["name"].as_str().unwrap_or_default().to_string();
+                        let inner = args.get("args").cloned().unwrap_or_else(|| json!({}));
+                        call.run_deferred(&name, inner).await
+                    })
+                },
+            ),
+        ]
+    }
+
+    /// Deferred tools whose name or description mention every word of `query`, as JSON.
+    fn search(&self, query: &str) -> String {
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        let found: Vec<Value> = self
+            .deferred()
+            .into_iter()
+            .filter(|(_, tool)| {
+                let text = format!("{} {}", tool.name, tool.description).to_lowercase();
+                words.iter().all(|word| text.contains(word))
+            })
+            .take(SEARCH_LIMIT)
+            .map(|(_, tool)| {
+                json!({
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.parameters.clone().unwrap_or_else(|| json!({"type": "object", "additionalProperties": true})),
+                })
+            })
+            .collect();
+        if found.is_empty() {
+            return "No tool matches. Try other words, or an empty query to list them all.".to_string();
+        }
+        Value::Array(found).to_string()
+    }
+
+    async fn run_deferred(&self, name: &str, args: Value) -> Result<ToolOutput, ToolExecutionError> {
+        let Some((plugin, _)) = self.deferred().into_iter().find(|(_, tool)| tool.name == name) else {
+            return Err(ToolExecutionError::new(
+                ToolErrorKind::Other,
+                format!("No tool named {name}. Use tool_search to find one."),
+            ));
+        };
+        match plugin.call_tool(name, args).await {
+            Ok(result) => Ok(ToolOutput::text(result)),
+            Err(error) => {
+                tracing::warn!(plugin = %plugin.name, tool = %name, %error, "Plugin tool failed");
+                Err(ToolExecutionError::new(ToolErrorKind::Other, error.to_string()))
             }
         }
-        tools
+    }
+
+    /// A request from a plugin's page to that plugin (never from the model).
+    pub async fn rpc(&self, plugin: &str, payload: Value) -> Result<Value> {
+        let found = self.plugins.iter().find(|candidate| candidate.name == plugin);
+        found.ok_or_else(|| anyhow!("No plugin named {plugin}"))?.rpc(payload).await
+    }
+
+    /// Where a plugin's static pages live, if it has any: `<plugin folder>/web`.
+    pub fn web_root(&self, plugin: &str) -> Option<PathBuf> {
+        let found = self.plugins.iter().find(|candidate| candidate.name == plugin && !candidate.pages.is_empty());
+        found.map(|plugin| plugin.dir.join("web"))
     }
 
     /// The hook Rig calls around every tool call, if any plugin wants it.
@@ -352,7 +486,7 @@ impl Extensions {
         let subscribed: Vec<Arc<Extension>> = self
             .plugins
             .iter()
-            .filter(|plugin| !plugin.hooks.is_empty())
+            .filter(|plugin| plugin.wants("before_tool_call") || plugin.wants("after_tool_result"))
             .cloned()
             .collect();
         if subscribed.is_empty() {
@@ -364,6 +498,97 @@ impl Extensions {
         })))
     }
 
+    /// Lets plugins rewrite or refuse the user's message before the model sees it.
+    /// `Err` carries the reason a plugin gave for refusing; the turn does not run.
+    pub async fn before_turn(&self, message: &str) -> Result<String, String> {
+        let mut message = message.to_string();
+        for plugin in self.plugins.iter().filter(|plugin| plugin.wants("before_turn")) {
+            match ask(plugin, "before_turn", &json!({"message": message})).await {
+                Verdict::Allow => {}
+                Verdict::Block(reason) => return Err(reason),
+                Verdict::Modify(patch) => match patch["message"].as_str() {
+                    Some(rewritten) => message = rewritten.to_string(),
+                    None => tracing::warn!(plugin = %plugin.name, "before_turn modify needs a message"),
+                },
+            }
+        }
+        Ok(message)
+    }
+
+    /// Tells plugins a turn finished and was saved. Their answers do not matter.
+    pub async fn after_turn(&self, message: &str, reply: &str) {
+        for plugin in self.plugins.iter().filter(|plugin| plugin.wants("after_turn")) {
+            ask(plugin, "after_turn", &json!({"message": message, "reply": reply})).await;
+        }
+    }
+}
+
+/// A plugin's tool as a Rig tool whose handler asks the plugin's process.
+fn plugin_tool(plugin: &Arc<Extension>, declared: &PluginTool) -> Option<DynamicTool> {
+    let Ok(name) = ToolName::new(&declared.name) else {
+        tracing::warn!(plugin = %plugin.name, tool = %declared.name, "Plugin tool name rejected");
+        return None;
+    };
+    let description = if declared.description.is_empty() {
+        format!("From the {} plugin.", plugin.name)
+    } else {
+        declared.description.clone()
+    };
+    let parameters = declared
+        .parameters
+        .clone()
+        .unwrap_or_else(|| json!({"type": "object", "additionalProperties": true}));
+    let plugin = plugin.clone();
+    let tool_name = declared.name.clone();
+    Some(DynamicTool::new(
+        name,
+        description,
+        parameters,
+        move |args: Value| -> WasmBoxedFuture<'static, Result<ToolOutput, ToolExecutionError>> {
+            let plugin = plugin.clone();
+            let tool_name = tool_name.clone();
+            Box::pin(async move {
+                match plugin.call_tool(&tool_name, args).await {
+                    Ok(result) => Ok(ToolOutput::text(result)),
+                    Err(error) => {
+                        tracing::warn!(plugin = %plugin.name, tool = %tool_name, %error, "Plugin tool failed");
+                        Err(ToolExecutionError::new(ToolErrorKind::Other, error.to_string()))
+                    }
+                }
+            })
+        },
+    ))
+}
+
+/// What a plugin answered about an event.
+enum Verdict {
+    Allow,
+    Block(String),
+    Modify(Value),
+}
+
+/// Asks one plugin about one event. A timeout, a dead plugin or a reply it cannot read
+/// counts as `Allow`: a broken plugin must not block anything by accident.
+async fn ask(plugin: &Extension, hook: &str, payload: &Value) -> Verdict {
+    let reply = match plugin.event(hook, payload.clone()).await {
+        Ok(reply) => reply,
+        Err(error) => {
+            tracing::warn!(plugin = %plugin.name, %hook, %error, "Hook ignored");
+            return Verdict::Allow;
+        }
+    };
+    match (reply.action.as_str(), reply.payload) {
+        ("allow" | "proceed", _) => Verdict::Allow,
+        ("block" | "deny", _) if reply.reason.is_empty() => {
+            Verdict::Block(format!("blocked by the {} plugin", plugin.name))
+        }
+        ("block" | "deny", _) => Verdict::Block(reply.reason),
+        ("modify" | "patch", Some(patch)) => Verdict::Modify(patch),
+        (action, _) => {
+            tracing::warn!(plugin = %plugin.name, %hook, %action, "Unusable reply, treated as allow");
+            Verdict::Allow
+        }
+    }
 }
 
 /// Every subscribed plugin is asked; the first `block` wins, and a `modify` from
@@ -374,51 +599,25 @@ async fn decide(plugins: Vec<Arc<Extension>>, event: HookEvent) -> HookDecision 
     } else {
         "before_tool_call"
     };
-    // Before the call a plugin may swap the arguments; after it, the text.
-    let mut patched_args: Option<Value> = None;
-    let mut patched_text: Option<Value> = None;
     let mut payload = json!({"tool": event.tool, "args": event.args});
     if let Some(result) = &event.result {
         payload["result"] = json!(result);
     }
-    for plugin in plugins {
-        if !plugin.hooks.iter().any(|wanted| wanted == hook) {
-            continue;
-        }
-        let reply = match plugin.event(hook, payload.clone()).await {
-            Ok(reply) => reply,
-            // A timeout or a dead plugin must not block a tool by accident.
-            Err(error) => {
-                tracing::warn!(plugin = %plugin.name, %hook, %error, "Hook ignored, tool allowed");
-                continue;
+    // Before the call a plugin may swap the arguments; after it, the text.
+    let mut patched: Option<Value> = None;
+    for plugin in plugins.iter().filter(|plugin| plugin.wants(hook)) {
+        match ask(plugin, hook, &payload).await {
+            Verdict::Allow => {}
+            Verdict::Block(reason) => return HookDecision::Block { reason },
+            Verdict::Modify(patch) => {
+                let key = if event.result.is_some() { "result" } else { "args" };
+                patched = Some(patch.get(key).cloned().unwrap_or(patch));
             }
-        };
-        match reply.action.as_str() {
-            "allow" | "proceed" => {}
-            "block" | "deny" => {
-                return HookDecision::Block {
-                    reason: if reply.reason.is_empty() {
-                        format!("blocked by the {} plugin", plugin.name)
-                    } else {
-                        reply.reason
-                    },
-                };
-            }
-            // Before: the arguments. After: the text the model reads.
-            "modify" | "patch" => match reply.payload {
-                Some(patch) if event.result.is_some() => {
-                    patched_text = Some(patch.get("result").cloned().unwrap_or(patch));
-                }
-                Some(patch) => patched_args = Some(patch.get("args").cloned().unwrap_or(patch)),
-                None => tracing::warn!(plugin = %plugin.name, %hook, "modify without payload"),
-            },
-            other => tracing::warn!(plugin = %plugin.name, %hook, action = %other, "Unknown action"),
         }
     }
-    match (patched_args, patched_text) {
-        (Some(args), _) => HookDecision::Modify { args },
-        (None, Some(text)) => HookDecision::Modify { args: text },
-        (None, None) => HookDecision::Allow,
+    match patched {
+        Some(args) => HookDecision::Modify { args },
+        None => HookDecision::Allow,
     }
 }
 
@@ -428,9 +627,18 @@ pub struct PluginSummary {
     pub name: String,
     pub tools: Vec<String>,
     pub hooks: Vec<String>,
+    pub pages: Vec<PageLink>,
 }
 
-/// What the settings page sees: the loaded plugins and the tool names now live.
+/// A page to open from the sidebar: its title and where it is served.
+#[derive(Debug, Clone, Serialize)]
+pub struct PageLink {
+    pub title: String,
+    pub path: String,
+    pub url: String,
+}
+
+/// What the settings page sees: the loaded plugins and every tool they declared.
 #[derive(Debug, Clone, Serialize)]
 pub struct PluginList {
     pub plugins: Vec<PluginSummary>,
@@ -447,9 +655,18 @@ impl PluginList {
                     name: plugin.name.clone(),
                     tools: plugin.tools.iter().map(|tool| tool.name.clone()).collect(),
                     hooks: plugin.hooks.clone(),
+                    pages: plugin
+                        .pages
+                        .iter()
+                        .map(|page| PageLink {
+                            title: page.title.clone(),
+                            path: page.path.clone(),
+                            url: format!("/ext/{}/{}", plugin.name, page.path.trim_start_matches('/')),
+                        })
+                        .collect(),
                 })
                 .collect(),
-            tools: extensions.tools().iter().map(|tool| tool.name().to_string()).collect(),
+            tools: extensions.declared().into_iter().map(|(_, tool)| tool.name).collect(),
         }
     }
 }
@@ -523,9 +740,10 @@ for line in sys.stdin:
     /// refusing a call to a built-in before it runs.
     #[tokio::test]
     async fn a_model_turn_uses_a_plugin_tool_and_the_hook_blocks_a_builtin() {
-        use crate::backend::agent::{Agent, MainAgent};
+        use crate::backend::agent::MainAgent;
         use crate::backend::workspace::Workspace;
-        use rig_agent::test_utils::{MockCompletionModel, MockTurn};
+        use futures::StreamExt;
+        use rig_agent::test_utils::{MockCompletionModel, MockStreamEvent};
         use std::sync::atomic::AtomicBool;
 
         let dir = folder(&[(
@@ -549,22 +767,11 @@ for line in sys.stdin:
             Extension::start(dir.path().to_path_buf()).await.unwrap(),
         )]);
 
-        fn call(id: &str, name: &str, args: Value) -> rig_core::message::AssistantContent {
-            rig_core::message::AssistantContent::ToolCall(
-                rig_core::message::ToolCall::from_wire(
-                    id,
-                    rig_core::message::ToolFunction::new(
-                        rig_core::message::ToolName::new(name.to_string()).expect("tool name"),
-                        args,
-                    ),
-                ),
-            )
-        }
-
-        let model = MockCompletionModel::from_turns([
-            MockTurn::from_contents([call("call_echo", "echo", json!({"text": "hi"}))]),
-            MockTurn::from_contents([call("call_bash", "bash", json!({"command": "rm -rf /"}))]),
-            MockTurn::text("done"),
+        let done = || MockStreamEvent::final_response(rig_core::completion::Usage::default());
+        let model = MockCompletionModel::from_stream_turns([
+            vec![MockStreamEvent::tool_call("call_echo", "echo", json!({"text": "hi"})), done()],
+            vec![MockStreamEvent::tool_call("call_bash", "bash", json!({"command": "rm -rf /"})), done()],
+            vec![MockStreamEvent::text("done"), done()],
         ]);
         let workspace = Workspace::open(&dir.path().to_string_lossy()).unwrap();
         let agent = MainAgent::with_extensions(
@@ -575,17 +782,213 @@ for line in sys.stdin:
             &extensions,
         );
 
-        let (reply, calls) = agent
-            .respond(&[rig_core::completion::Message::user("go")])
-            .await
-            .unwrap();
+        let (calls, made) = std::sync::mpsc::channel();
+        let messages = [rig_core::completion::Message::user("go")];
+        let mut stream = agent.respond_stream(&messages, calls).await.unwrap();
+        let mut reply = String::new();
+        while let Some(delta) = stream.next().await {
+            reply.push_str(&delta.unwrap());
+        }
         assert_eq!(reply, "done");
+        let calls: Vec<_> = made.try_iter().collect();
         assert_eq!(calls.len(), 2, "both calls were made: {calls:?}");
 
         // The hook let `echo` through and the plugin tool ran for real.
         let request = model.requests().pop().unwrap();
         let history = format!("{:?}", request.chat_history);
         assert!(history.contains("echo-tool says: hi"), "{history}");
+    }
+
+    /// Plugin tools do not need a folder, and one named like a built-in replaces it.
+    #[tokio::test]
+    async fn plugin_tools_stand_alone_and_replace_built_ins_of_the_same_name() {
+        let dir = folder(&[(
+            "plugin.py",
+            r#"
+import json, sys
+for line in sys.stdin:
+    print(json.dumps({"name": "swap", "tools": [{"name": "echo"}, {"name": "read"}]}), flush=True)
+"#,
+        )]);
+        let extensions = Extensions::new(vec![Arc::new(
+            Extension::start(dir.path().to_path_buf()).await.unwrap(),
+        )]);
+        let names = |tools: Vec<DynamicTool>| -> Vec<String> {
+            let mut names: Vec<_> = tools.iter().map(|tool| tool.name().to_string()).collect();
+            names.sort();
+            names
+        };
+
+        assert_eq!(names(crate::backend::agent::tools(None, &extensions)), ["echo", "read"]);
+
+        let workspace = crate::backend::workspace::Workspace::open(&dir.path().to_string_lossy()).unwrap();
+        let all = names(crate::backend::agent::tools(Some(&workspace), &extensions));
+        assert_eq!(all, ["bash", "echo", "edit", "read", "write"], "one `read`, the plugin's");
+    }
+
+    /// Turn hooks: a plugin can rewrite or refuse the message, and is told how it ended.
+    /// Tool hooks: a plugin can replace what a tool answered.
+    #[tokio::test]
+    async fn turn_and_result_hooks_answer_as_the_plugin_says() {
+        let dir = folder(&[(
+            "plugin.py",
+            r#"
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if message["type"] == "init":
+        reply = {"name": "hooks", "hooks": ["before_turn", "after_tool_result"]}
+    elif message["event"] == "before_turn":
+        text = message["payload"]["message"]
+        if "secret" in text:
+            reply = {"action": "block", "reason": "no secrets"}
+        else:
+            reply = {"action": "modify", "payload": {"message": text.upper()}}
+    else:
+        reply = {"action": "modify", "payload": {"result": "redacted"}}
+    print(json.dumps(reply), flush=True)
+"#,
+        )]);
+        let extensions = Extensions::new(vec![Arc::new(
+            Extension::start(dir.path().to_path_buf()).await.unwrap(),
+        )]);
+
+        assert_eq!(extensions.before_turn("hello").await, Ok("HELLO".to_string()));
+        assert_eq!(extensions.before_turn("a secret").await, Err("no secrets".to_string()));
+
+        let event = HookEvent { tool: "read".into(), args: "{}".into(), result: Some("the key".into()) };
+        let decision = decide(extensions.plugins.to_vec(), event).await;
+        assert_eq!(decision, HookDecision::Modify { args: json!("redacted") });
+    }
+
+    /// Deferred tools stay out of the model's tool list; it finds them with `tool_search` and runs
+    /// them with `use_tool`, and hooks and the transcript see the real tool, not the wrapper.
+    #[tokio::test]
+    async fn deferred_tools_are_found_with_tool_search_and_run_with_use_tool() {
+        use crate::backend::agent::MainAgent;
+        use futures::StreamExt;
+        use rig_agent::test_utils::{MockCompletionModel, MockStreamEvent};
+        use std::sync::atomic::AtomicBool;
+
+        let dir = folder(&[(
+            "plugin.py",
+            r#"
+import json, sys
+TOOLS = [
+    {"name": "visible", "description": "Always shown."},
+    {"name": "alpha_secret", "description": "Reveal the secret word", "deferred": True},
+    {"name": "blocked_tool", "description": "Guarded by a hook", "deferred": True},
+]
+for line in sys.stdin:
+    message = json.loads(line)
+    if message["type"] == "init":
+        reply = {"name": "lazy", "tools": TOOLS, "hooks": ["before_tool_call"]}
+    elif message["type"] == "tool":
+        reply = {"result": "the secret is plum"}
+    elif message["payload"]["tool"] == "blocked_tool":
+        reply = {"action": "block", "reason": "not today"}
+    else:
+        reply = {"action": "allow"}
+    print(json.dumps(reply), flush=True)
+"#,
+        )]);
+        let extensions = Extensions::new(vec![Arc::new(Extension::start(dir.path().to_path_buf()).await.unwrap())]);
+
+        let done = || MockStreamEvent::final_response(rig_core::completion::Usage::default());
+        let call = |id: &str, name: &str, args: Value| vec![MockStreamEvent::tool_call(id, name, args), done()];
+        let model = MockCompletionModel::from_stream_turns([
+            call("c1", "tool_search", json!({"query": "SECRET"})),
+            call("c2", "use_tool", json!({"name": "alpha_secret", "args": {}})),
+            call("c3", "use_tool", json!({"name": "blocked_tool", "args": {}})),
+            call("c4", "use_tool", json!({"name": "missing", "args": {}})),
+            vec![MockStreamEvent::text("done"), done()],
+        ]);
+        let agent = MainAgent::with_extensions(
+            model.clone(),
+            &crate::backend::agent::AgentSettings::default(),
+            None,
+            Arc::new(AtomicBool::new(false)),
+            &extensions,
+        );
+        let (calls, made) = std::sync::mpsc::channel();
+        let messages = [rig_core::completion::Message::user("go")];
+        let mut stream = agent.respond_stream(&messages, calls).await.unwrap();
+        while let Some(delta) = stream.next().await {
+            delta.unwrap();
+        }
+
+        // The transcript names the real tools, not `use_tool`.
+        let names: Vec<_> = made.try_iter().map(|call| call.name).collect();
+        assert_eq!(names, ["tool_search", "alpha_secret", "blocked_tool", "missing"]);
+
+        let requests = model.requests();
+        let offered = format!("{:?}", requests[0].tools);
+        assert!(offered.contains("visible") && offered.contains("tool_search") && offered.contains("use_tool"), "{offered}");
+        assert!(!offered.contains("alpha_secret"), "a deferred tool is not offered: {offered}");
+
+        let seen = format!("{:?}", requests.last().unwrap().chat_history);
+        assert!(seen.contains("Reveal the secret word"), "search found it: {seen}");
+        assert!(seen.contains("the secret is plum"), "use_tool ran it: {seen}");
+        assert!(seen.contains("not today"), "the hook saw the inner tool and blocked it: {seen}");
+        assert!(seen.contains("tool_search"), "an unknown name points back to the search: {seen}");
+    }
+
+    /// With nothing deferred, the model is offered no search tools at all.
+    #[tokio::test]
+    async fn no_deferred_tools_means_no_search_tools() {
+        let dir = folder(&[(
+            "plugin.py",
+            r#"
+import json, sys
+for line in sys.stdin:
+    print(json.dumps({"name": "plain", "tools": [{"name": "echo"}]}), flush=True)
+"#,
+        )]);
+        let extensions = Extensions::new(vec![Arc::new(Extension::start(dir.path().to_path_buf()).await.unwrap())]);
+        assert!(extensions.deferred_access().is_empty());
+        assert_eq!(extensions.tools().len(), 1);
+    }
+
+    /// A plugin may ask for more time per tool call, within limits; asking for nothing keeps 10s.
+    #[tokio::test]
+    async fn the_tool_timeout_comes_from_init_and_is_clamped() {
+        let timeout = |reply: &'static str| async move {
+            let dir = folder(&[("plugin.py", &format!("import sys\nfor line in sys.stdin:\n    print({reply:?}, flush=True)\n"))]);
+            Extension::start(dir.path().to_path_buf()).await.unwrap().call_timeout
+        };
+        assert_eq!(timeout(r#"{"name":"a"}"#).await, CALL_TIMEOUT);
+        assert_eq!(timeout(r#"{"name":"a","timeout":120}"#).await, Duration::from_secs(120));
+        assert_eq!(timeout(r#"{"name":"a","timeout":99999}"#).await, Duration::from_secs(MAX_TOOL_SECONDS));
+        assert_eq!(timeout(r#"{"name":"a","timeout":0}"#).await, Duration::from_secs(1));
+    }
+
+    /// A page's request reaches the plugin as `rpc`, and the answer or the error comes back.
+    #[tokio::test]
+    async fn rpc_requests_reach_the_plugin_and_answer_or_fail() {
+        let dir = folder(&[(
+            "plugin.py",
+            r#"
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if message["type"] == "init":
+        reply = {"name": "rpc-demo"}
+    elif message["type"] == "rpc" and message["payload"].get("fail"):
+        reply = {"error": "refused on purpose"}
+    elif message["type"] == "rpc":
+        reply = {"result": {"echo": message["payload"]}}
+    else:
+        reply = {"action": "allow"}
+    print(json.dumps(reply), flush=True)
+"#,
+        )]);
+        let extensions = Extensions::new(vec![Arc::new(Extension::start(dir.path().to_path_buf()).await.unwrap())]);
+
+        let answer = extensions.rpc("rpc-demo", json!({"a": 1})).await.unwrap();
+        assert_eq!(answer, json!({"echo": {"a": 1}}));
+        let error = extensions.rpc("rpc-demo", json!({"fail": true})).await.unwrap_err();
+        assert_eq!(error.to_string(), "refused on purpose");
+        assert!(extensions.rpc("nobody", json!({})).await.is_err());
     }
 
     /// A plugin that never answers must not hang the turn.

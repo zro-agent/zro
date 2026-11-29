@@ -2,13 +2,21 @@
 name = "zrocore"
 version = "0.1.0"
 edition = "2024"
+default-run = "zrocore"
+
+[[bin]]
+name = "zrocore"
+path = "src/main.rs"
+
+[[bin]]
+name = "zro-mcp"
+path = "src/bin/zro-mcp/main.rs"
 
 [dependencies]
 rig-core = { version = "0.47", features = ["reqwest"] }
 rig-agent = { version = "0.47", default-features = false }
 axum = { version = "0.7", features = ["ws", "multipart"] }
 tokio = { version = "1.40", features = ["full", "rt-multi-thread", "macros", "signal"] }
-tower-http = { version = "0.6", features = ["cors", "trace", "fs"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 crossterm = "0.28"
@@ -20,6 +28,9 @@ uuid = { version = "1.0", features = ["v4", "serde"] }
 futures = "0.3"
 async-stream = "0.3"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+rust-embed = { version = "8", features = ["mime-guess"] }
+mime_guess = "2"
+rmcp = { version = "3.12.0", features = ["client", "transport-child-process"] }
 
 [dev-dependencies]
 http-body-util = "0.1.5"

@@ -1,24 +1,57 @@
-<section class="section">
-  <h2>Provider</h2>
+<div class="section" id="section-provider">
+  <div class="section-head">
+    <h2>Providers</h2>
+    <button type="button" id="provider-add" class="primary">Add provider</button>
+  </div>
+  <p class="hint">The OpenAI-compatible endpoints you can chat with. New chats start on the default one.</p>
 
-  <label class="field">
-    Endpoint
-    <input id="provider-url" placeholder="https://api.openai.com/v1" />
-  </label>
+  <form class="subform" id="provider-form" autocomplete="off" hidden>
+    <h3 id="provider-form-title"></h3>
 
-  <label class="field">
-    API key
-    <input id="provider-key" type="password" autocomplete="off" placeholder="sk-…" />
-  </label>
+    <label class="field">
+      Name
+      <input id="provider-name" type="text" required maxlength="60" placeholder="OpenAI" />
+    </label>
 
-  <label class="field">
-    Default model
-    <span class="row">
-      <input id="provider-model" />
-      <button id="refresh-models">Fetch</button>
-    </span>
-  </label>
-  <p id="model-count"></p>
+    <label class="field">
+      Endpoint
+      <input id="provider-url" type="url" required placeholder="https://api.openai.com/v1" />
+    </label>
 
-  <div class="right"><button id="save-provider">Save</button></div>
-</section>
+    <div class="field">
+      <label for="provider-key">API key</label>
+      <div class="row">
+        <input id="provider-key" type="password" autocomplete="new-password" aria-describedby="key-hint" />
+        <button type="button" id="toggle-key" aria-pressed="false">Show</button>
+      </div>
+      <span id="key-hint" class="hint"></span>
+    </div>
+
+    <div class="row">
+      <button type="button" id="refresh-models">Fetch models</button>
+      <span id="model-hint" class="hint" role="status"></span>
+    </div>
+
+    <div class="actions">
+      <p class="status" role="status"></p>
+      <button type="button" id="provider-cancel">Cancel</button>
+      <button class="primary">Save</button>
+    </div>
+  </form>
+
+  <div id="provider-bar" class="stack">
+    <ul id="provider-list" class="cards" aria-label="Providers"></ul>
+    <p class="status" role="status"></p>
+  </div>
+
+  <form class="subform" id="model-form" autocomplete="off">
+    <h3>Default model</h3>
+    <div class="row">
+      <span id="model-dropdown"></span>
+      <button type="button" data-revert>Revert</button>
+      <button class="primary" disabled>Save</button>
+    </div>
+    <p class="hint">Suggestions come from the default provider. New chats start on this model.</p>
+    <p class="status" role="status"></p>
+  </form>
+</div>

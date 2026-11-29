@@ -1,20 +1,27 @@
-<section class="section">
-  <h2>Agent</h2>
+<form class="section" id="section-agent">
+  <h2>Agent instructions</h2>
+  <p class="hint">The main agent every chat starts with.</p>
 
   <label class="field">
     Name
-    <input id="agent-name" maxlength="80" />
+    <input name="name" required maxlength="80" />
   </label>
 
   <label class="field">
     Description
-    <input id="agent-description" maxlength="500" />
+    <input name="description" required maxlength="500" />
   </label>
 
-  <label class="field">
-    Instructions
-    <textarea id="agent-instructions" rows="8" maxlength="20000"></textarea>
-  </label>
+  <div class="field">
+    <label for="agent-instructions">Instructions</label>
+    <textarea id="agent-instructions" name="instructions" rows="10" required></textarea>
+    <span id="agent-count" class="hint"></span>
+  </div>
 
-  <div class="right"><button id="save-agent">Save</button></div>
-</section>
+  <div class="actions">
+    <p class="status" role="status"></p>
+    <button type="button" id="agent-reset">Reset to defaults</button>
+    <button type="button" data-revert>Revert</button>
+    <button class="primary" disabled>Save</button>
+  </div>
+</form>

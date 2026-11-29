@@ -1,4 +1,7 @@
 mod api;
+mod ext;
+mod guard;
+mod page;
 
 use crate::backend::{chat::ChatManager, config::AppConfig};
 use axum::{
@@ -6,14 +9,10 @@ use axum::{
     http::{HeaderValue, header::CACHE_CONTROL},
     middleware,
     response::{IntoResponse, Redirect},
-    routing::{get, patch, post},
+    routing::{get, patch, post, put},
 };
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use tower_http::{
-    cors::{Any, CorsLayer},
-    services::{ServeDir, ServeFile},
-};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -23,13 +22,8 @@ pub struct AppState {
 }
 
 pub fn create_router(state: AppState) -> Router {
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
-
     Router::new()
-        .route_service("/", ServeFile::new("src/web/page/index.html"))
+        .route("/", get(page::index))
         .route("/settings", get(|| async { Redirect::to("/#settings") }))
         .route("/api/chat", post(api::chat_handler))
         .route("/api/chat/stream", get(api::chat_stream_handler))
@@ -41,11 +35,24 @@ pub fn create_router(state: AppState) -> Router {
             patch(api::update_session).delete(api::delete_session),
         )
         .route("/api/messages", get(api::get_messages))
+        .route("/api/providers", get(api::get_providers).post(api::add_provider))
+        .route(
+            "/api/providers/:id",
+            put(api::put_provider).delete(api::delete_provider),
+        )
+        .route("/api/providers/:id/default", post(api::default_provider))
         .route("/api/config", get(api::get_config))
         .route("/api/config", post(api::update_config))
         .route("/api/workspace", get(api::list_workspace))
+        .route(
+            "/api/workspaces",
+            get(api::get_workspaces).post(api::add_workspace).delete(api::remove_workspace),
+        )
+        .route("/api/workspaces/default", put(api::set_default_workspace))
         .route("/api/tools", get(api::get_tools))
+        .route("/api/ext/:plugin/rpc", post(api::plugin_rpc))
         .route("/api/extensions", get(api::get_extensions).post(api::reload_extensions))
+        .route("/api/agent/default", get(api::get_default_agent_settings))
         .route(
             "/api/agent",
             get(api::get_agent_settings).put(api::update_agent_settings),
@@ -55,10 +62,11 @@ pub fn create_router(state: AppState) -> Router {
             post(api::list_models).get(api::list_models_saved),
         )
         // Plain files: no build step, no bundler.
-        .nest_service("/assets", ServeDir::new("src/web/page"))
+        .route("/assets/*path", get(page::asset))
+        .route("/ext/:plugin/*path", get(ext::file))
         // No bundler: a stale copy would hide a CSS or fragment change, so always revalidate.
         .layer(middleware::map_response(no_cache))
-        .layer(cors)
+        .layer(middleware::from_fn(guard::same_origin))
         .with_state(state)
 }
 
@@ -75,6 +83,8 @@ async fn no_cache(response: axum::response::Response) -> axum::response::Respons
 mod tests {
     use super::*;
     use crate::backend::chat::ChatManager;
+    use axum::http::StatusCode;
+    use serde_json::json;
     use tower::ServiceExt;
 
     #[tokio::test]
@@ -93,6 +103,7 @@ mod tests {
                 .clone()
                 .oneshot(
                     axum::http::Request::get(path)
+                        .header("host", "localhost:20099")
                         .body(axum::body::Body::empty())
                         .unwrap(),
                 )
@@ -133,6 +144,7 @@ mod tests {
         let response = app
             .oneshot(
                 axum::http::Request::get("/api/sessions")
+                    .header("host", "localhost:20099")
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -146,5 +158,250 @@ mod tests {
         let body = String::from_utf8(bytes.to_vec()).unwrap();
         assert!(body.contains("\"title\":\"Old\""), "{body}");
         assert!(body.contains("\"message_count\":1"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn other_sites_cannot_call_the_api() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(crate::backend::store::Store::open(dir.path()).unwrap());
+        let app = create_router(AppState {
+            chat_manager: std::sync::Arc::new(ChatManager::new(store.clone()).unwrap()),
+            config: std::sync::Arc::new(tokio::sync::RwLock::new(
+                crate::backend::config::AppConfig::default(),
+            )),
+            store,
+        });
+        let status = |host: &'static str, origin: Option<&'static str>| {
+            let app = app.clone();
+            async move {
+                let mut request = axum::http::Request::get("/api/sessions").header("host", host);
+                if let Some(origin) = origin {
+                    request = request.header("origin", origin);
+                }
+                app.oneshot(request.body(axum::body::Body::empty()).unwrap())
+                    .await
+                    .unwrap()
+                    .status()
+            }
+        };
+        assert_eq!(status("localhost:20099", None).await, 200);
+        assert_eq!(status("localhost:20099", Some("http://localhost:20099")).await, 200);
+        // A page on another site, and a rebinding page that reached us under its own name.
+        assert_eq!(status("localhost:20099", Some("https://evil.example")).await, 403);
+        assert_eq!(status("evil.example", Some("http://evil.example")).await, 403);
+    }
+
+    fn test_app(dir: &std::path::Path) -> Router {
+        let store = std::sync::Arc::new(crate::backend::store::Store::open(dir).unwrap());
+        create_router(AppState {
+            chat_manager: std::sync::Arc::new(ChatManager::new(store.clone()).unwrap()),
+            config: std::sync::Arc::new(tokio::sync::RwLock::new(
+                crate::backend::config::AppConfig::default(),
+            )),
+            store,
+        })
+    }
+
+    /// One JSON request against the app, as the browser page would send it.
+    async fn call(
+        app: &Router,
+        method: &str,
+        uri: &str,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let request = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("host", "localhost:20099")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = http_body_util::BodyExt::collect(response.into_body()).await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    /// The folder list: add, make default, remove, and a chat picking its own.
+    #[tokio::test]
+    async fn workspaces_are_listed_defaulted_removed_and_picked_per_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let app = test_app(dir.path());
+        let path = |dir: &tempfile::TempDir| std::fs::canonicalize(dir.path()).unwrap().to_string_lossy().to_string();
+
+        let (status, list) = call(&app, "POST", "/api/workspaces", json!({"path": path(&a)})).await;
+        assert_eq!(status, 200);
+        assert_eq!(list["default"], json!(path(&a)), "the first folder is the default");
+        call(&app, "POST", "/api/workspaces", json!({"path": path(&b)})).await;
+        let (status, _) = call(&app, "POST", "/api/workspaces", json!({"path": "/definitely/not/here"})).await;
+        assert_eq!(status, 400);
+
+        let (_, list) = call(&app, "PUT", "/api/workspaces/default", json!({"path": path(&b)})).await;
+        assert_eq!(list["default"], json!(path(&b)));
+        assert_eq!(list["workspaces"], json!([path(&a), path(&b)]));
+
+        // A new chat starts in the default; the chat can then pick another folder.
+        let (_, created) = call(&app, "POST", "/api/session", json!({})).await;
+        let id = created["session_id"].as_str().unwrap().to_string();
+        let folder = |sessions: &serde_json::Value| sessions[0]["workspace"].clone();
+        let (_, sessions) = call(&app, "GET", "/api/sessions", json!(null)).await;
+        assert_eq!(folder(&sessions), json!(path(&b)));
+        let (status, _) = call(&app, "PATCH", &format!("/api/sessions/{id}"), json!({"workspace": path(&a)})).await;
+        assert_eq!(status, 204);
+        let (_, sessions) = call(&app, "GET", "/api/sessions", json!(null)).await;
+        assert_eq!(folder(&sessions), json!(path(&a)));
+
+        // Removing the default hands it to the next folder.
+        let (_, list) = call(&app, "DELETE", &format!("/api/workspaces?path={}", path(&b)), json!(null)).await;
+        assert_eq!(list["workspaces"], json!([path(&a)]));
+        assert_eq!(list["default"], json!(path(&a)));
+    }
+
+    /// Providers: add one, keep its key secret, make it the default, start a chat on it.
+    #[tokio::test]
+    async fn providers_are_added_masked_defaulted_and_chosen_per_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = test_app(dir.path());
+
+        let (status, list) = call(
+            &app,
+            "POST",
+            "/api/providers",
+            json!({"name": "My Local", "base_url": "http://localhost:8080/v1", "api_key": "sk-secret-123456"}),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(list.as_array().unwrap().len(), 2);
+        assert_eq!((list[1]["id"].clone(), list[1]["name"].clone()), (json!("my-local"), json!("My Local")));
+        assert_eq!(list[1]["default"], false);
+        assert!(!list[1]["api_key"].as_str().unwrap().contains("secret"), "the key is masked");
+
+        // Saving without a key keeps the old one; the name can change, the id does not.
+        let (_, list) = call(
+            &app,
+            "PUT",
+            "/api/providers/my-local",
+            json!({"name": "Local GPU", "base_url": "http://localhost:9000/v1"}),
+        )
+        .await;
+        assert_eq!((list[1]["id"].clone(), list[1]["name"].clone()), (json!("my-local"), json!("Local GPU")));
+        assert_eq!(list[1]["api_key"], json!("sk-s…3456"));
+
+        let (_, list) = call(&app, "POST", "/api/providers/my-local/default", json!(null)).await;
+        assert_eq!((list[0]["id"].clone(), list[0]["default"].clone()), (json!("my-local"), json!(true)));
+
+        // A chat can be started on a provider by id; an unknown one is refused.
+        let (_, created) = call(&app, "POST", "/api/session", json!({"provider": "default"})).await;
+        assert!(created["session_id"].is_string());
+        let (status, _) = call(&app, "POST", "/api/session", json!({"provider": "nope"})).await;
+        assert_eq!(status, 400);
+        let (_, sessions) = call(&app, "GET", "/api/sessions", json!(null)).await;
+        assert_eq!(sessions[0]["provider"], "default");
+
+        let (status, _) = call(&app, "DELETE", "/api/providers/default", json!(null)).await;
+        assert_eq!(status, 200);
+        let (status, _) = call(&app, "DELETE", "/api/providers/my-local", json!(null)).await;
+        assert_eq!(status, 400, "the last provider stays");
+    }
+
+    /// A plugin serves files from its own `web/` folder and nothing outside it.
+    #[tokio::test]
+    async fn plugin_pages_are_served_from_web_and_nothing_else() {
+        use crate::backend::extensions::Extension;
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = tempfile::tempdir().unwrap();
+        let root = plugin.path();
+        std::fs::create_dir_all(root.join("web/sub")).unwrap();
+        std::fs::write(
+            root.join("plugin.py"),
+            r#"
+import json, sys
+for line in sys.stdin:
+    print(json.dumps({"name": "pg", "pages": [{"title": "Page", "path": "index.html"}]}), flush=True)
+"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("web/index.html"), "<h1>hi</h1>").unwrap();
+        std::fs::write(root.join("web/sub/a.txt"), "deep").unwrap();
+        std::fs::write(root.join("secret.txt"), "private").unwrap();
+        std::os::unix::fs::symlink(root.join("secret.txt"), root.join("web/link")).unwrap();
+
+        let store = std::sync::Arc::new(crate::backend::store::Store::open(dir.path()).unwrap());
+        let manager = std::sync::Arc::new(ChatManager::new(store.clone()).unwrap());
+        manager
+            .set_extensions(vec![std::sync::Arc::new(Extension::start(root.to_path_buf()).await.unwrap())])
+            .await;
+        let app = create_router(AppState {
+            chat_manager: manager,
+            config: std::sync::Arc::new(tokio::sync::RwLock::new(crate::backend::config::AppConfig::default())),
+            store,
+        });
+        let get = |uri: &'static str| {
+            let app = app.clone();
+            async move {
+                let request = axum::http::Request::get(uri)
+                    .header("host", "localhost:20099")
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+                let response = app.oneshot(request).await.unwrap();
+                let (status, headers) = (response.status(), response.headers().clone());
+                let body = http_body_util::BodyExt::collect(response.into_body()).await.unwrap().to_bytes();
+                (status, headers, String::from_utf8_lossy(&body).to_string())
+            }
+        };
+
+        let (status, headers, body) = get("/ext/pg/index.html").await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "<h1>hi</h1>"));
+        assert_eq!(headers[axum::http::header::CONTENT_TYPE], "text/html");
+        assert_eq!(headers[CACHE_CONTROL], "no-cache");
+        assert_eq!(get("/ext/pg/sub/a.txt").await.2, "deep");
+
+        // Outside `web/`, through a symlink, missing, or a plugin that has no pages: all 404.
+        for uri in ["/ext/pg/..%2Fsecret.txt", "/ext/pg/%2e%2e/secret.txt", "/ext/pg/link", "/ext/pg/nope", "/ext/other/index.html"] {
+            assert_eq!(get(uri).await.0, StatusCode::NOT_FOUND, "{uri}");
+        }
+        // The page list reaches the browser with its URL.
+        let (_, _, listing) = get("/api/extensions").await;
+        assert!(listing.contains("/ext/pg/index.html"), "{listing}");
+    }
+
+    /// A plugin's page can call its plugin; the answer is JSON and a refusal is a 400 with text.
+    #[tokio::test]
+    async fn a_plugin_page_can_call_its_plugin() {
+        use crate::backend::extensions::Extension;
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = tempfile::tempdir().unwrap();
+        std::fs::write(
+            plugin.path().join("plugin.py"),
+            r#"
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if message["type"] == "init":
+        reply = {"name": "rp"}
+    elif message["payload"].get("fail"):
+        reply = {"error": "nope"}
+    else:
+        reply = {"result": {"got": message["payload"]}}
+    print(json.dumps(reply), flush=True)
+"#,
+        )
+        .unwrap();
+        let store = std::sync::Arc::new(crate::backend::store::Store::open(dir.path()).unwrap());
+        let manager = std::sync::Arc::new(ChatManager::new(store.clone()).unwrap());
+        manager
+            .set_extensions(vec![std::sync::Arc::new(Extension::start(plugin.path().to_path_buf()).await.unwrap())])
+            .await;
+        let app = create_router(AppState {
+            chat_manager: manager,
+            config: std::sync::Arc::new(tokio::sync::RwLock::new(crate::backend::config::AppConfig::default())),
+            store,
+        });
+
+        let (status, body) = call(&app, "POST", "/api/ext/rp/rpc", json!({"action": "status"})).await;
+        assert_eq!((status, body), (StatusCode::OK, json!({"got": {"action": "status"}})));
+        assert_eq!(call(&app, "POST", "/api/ext/rp/rpc", json!({"fail": true})).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(call(&app, "POST", "/api/ext/nobody/rpc", json!({})).await.0, StatusCode::BAD_REQUEST);
     }
 }

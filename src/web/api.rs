@@ -4,33 +4,20 @@ use crate::backend::workspace::Workspace;
 use crate::backend::{
     agent::{AgentSettings, validate_agent_settings},
     chat::ChatMessage,
+    turn::Busy,
 };
-use async_stream::stream;
 use axum::{
     Json,
     extract::{Path as UrlPath, Query, State},
     http::StatusCode,
-    response::sse::{Event, Sse},
+    response::{
+        IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
+    },
 };
-use futures::{Stream, StreamExt};
+use futures::StreamExt;
 use rig_core::providers::openai::OpenAIConfig;
 use serde::{Deserialize, Serialize};
-use std::convert::Infallible;
-
-#[derive(Deserialize)]
-pub struct ChatRequest {
-    pub session_id: Option<String>,
-    pub message: String,
-    pub api_key: Option<String>,
-    pub model: Option<String>,
-}
-
-#[derive(Serialize)]
-pub struct ChatResponse {
-    pub session_id: String,
-    pub response: String,
-    pub messages: Vec<ChatMessage>,
-}
 
 #[derive(Deserialize)]
 pub struct SessionQuery {
@@ -39,38 +26,14 @@ pub struct SessionQuery {
 
 #[derive(Deserialize)]
 pub struct ConfigUpdateRequest {
-    pub openai_api_key: Option<String>,
-    pub openai_model: Option<String>,
-    pub provider_url: Option<String>,
-    pub workspace: Option<String>,
+    pub model: Option<String>,
 }
 
+/// The settings that are not about providers or folders.
 #[derive(Serialize)]
 pub struct ConfigResponse {
-    pub openai_api_key: String,
-    pub openai_model: String,
-    pub provider_url: String,
-    pub workspace: Option<String>,
-}
-
-impl ConfigResponse {
-    fn masked(config: &AppConfig) -> Self {
-        Self {
-            // The key is stored in plain text, so a browser page never gets to read it back.
-            openai_api_key: mask_key(
-                config
-                    .provider()
-                    .map(|provider| provider.api_key.as_str())
-                    .unwrap_or_default(),
-            ),
-            openai_model: config.model.clone(),
-            provider_url: config
-                .provider()
-                .map(|provider| provider.base_url.clone())
-                .unwrap_or_default(),
-            workspace: config.workspace.clone(),
-        }
-    }
+    /// The model new chats start with.
+    pub model: String,
 }
 
 fn mask_key(key: &str) -> String {
@@ -87,7 +50,9 @@ fn mask_key(key: &str) -> String {
 }
 
 pub(super) async fn get_config(State(state): State<AppState>) -> Json<ConfigResponse> {
-    Json(ConfigResponse::masked(&*state.config.read().await))
+    Json(ConfigResponse {
+        model: state.config.read().await.model.clone(),
+    })
 }
 
 pub(super) async fn update_config(
@@ -95,33 +60,13 @@ pub(super) async fn update_config(
     Json(req): Json<ConfigUpdateRequest>,
 ) -> Result<Json<ConfigResponse>, (StatusCode, String)> {
     let mut config = state.config.write().await;
-
-    if let Some(provider) = config.provider_mut() {
-        if let Some(key) = req.openai_api_key.filter(|k| !k.is_empty()) {
-            provider.api_key = key;
-        }
-        if let Some(url) = req.provider_url {
-            provider.base_url = url;
-        }
-    }
-    if let Some(model) = req.openai_model {
+    if let Some(model) = req.model {
         config.model = model;
     }
-    if let Some(workspace) = req.workspace {
-        let folder = match workspace.trim() {
-            "" => None,
-            path => Some(Workspace::open(path).map_err(bad_request)?),
-        };
-        state
-            .chat_manager
-            .set_default_workspace(folder.as_ref())
-            .await;
-        config.workspace = folder.map(|w| w.root().to_string_lossy().to_string());
-    }
-
     config.save(state.store.as_ref()).map_err(internal)?;
-
-    Ok(Json(ConfigResponse::masked(&config)))
+    Ok(Json(ConfigResponse {
+        model: config.model.clone(),
+    }))
 }
 
 fn internal(error: anyhow::Error) -> (StatusCode, String) {
@@ -194,34 +139,41 @@ pub(super) async fn list_workspace(
 pub(super) struct ToolScope {
     name: String,
     description: String,
+    /// "built-in", or the name of the plugin that declared it.
+    source: String,
+    /// The model finds it with `tool_search` instead of seeing it up front.
+    deferred: bool,
 }
 
-/// What the agents' four tools can reach, for the settings page to describe.
+/// Every tool agents can use: the built-ins, then each plugin's.
 pub(super) async fn get_tools(State(state): State<AppState>) -> Json<Vec<ToolScope>> {
-    let folder = state
-        .chat_manager
-        .default_workspace()
-        .await
-        .map(|w| w.root().to_string_lossy().to_string());
-    let reach = folder.unwrap_or_else(|| "no folder chosen yet".to_string());
-    let specs = state
-        .chat_manager
-        .default_workspace()
-        .await
+    let workspace = state.chat_manager.default_workspace().await;
+    let reach = workspace
+        .as_ref()
+        .map_or("no folder chosen yet".to_string(), |w| w.root().to_string_lossy().to_string());
+    let plugin_tools = state.chat_manager.extensions().await.declared();
+    let built_in = workspace
         .map(|workspace| crate::backend::tools::ToolSet::new(&workspace).specs())
-        .unwrap_or_default();
-    Json(
-        specs
-            .into_iter()
-            .map(|spec| ToolScope {
-                name: spec.name.to_string(),
-                description: format!("{} Scope: {reach}.", spec.description),
-            })
-            .collect(),
-    )
+        .unwrap_or_default()
+        .into_iter()
+        // A plugin tool of the same name replaces the built-in, so list only the one that runs.
+        .filter(|spec| !plugin_tools.iter().any(|(_, tool)| !tool.deferred && tool.name == spec.name))
+        .map(|spec| ToolScope {
+            name: spec.name.to_string(),
+            description: format!("{} Scope: {reach}.", spec.description),
+            source: "built-in".to_string(),
+            deferred: false,
+        });
+    let from_plugins = plugin_tools.iter().map(|(plugin, tool)| ToolScope {
+        name: tool.name.clone(),
+        description: tool.description.clone(),
+        source: plugin.clone(),
+        deferred: tool.deferred,
+    });
+    Json(built_in.chain(from_plugins).collect())
 }
 
-/// The plugins loaded right now, and the tool names they brought with them.
+/// The plugins loaded right now, with their tools and pages.
 pub(super) async fn get_extensions(
     State(state): State<AppState>,
 ) -> Json<crate::backend::extensions::PluginList> {
@@ -238,6 +190,11 @@ pub(super) async fn reload_extensions(
     let extensions = state.chat_manager.extensions().await;
     tracing::info!(plugins = ?extensions.names(), "Extensions reloaded");
     Json(crate::backend::extensions::PluginList::of(&extensions))
+}
+
+/// What the settings page resets to; the defaults live in Rust only.
+pub(super) async fn get_default_agent_settings() -> Json<AgentSettings> {
+    Json(AgentSettings::default())
 }
 
 pub(super) async fn get_agent_settings(State(state): State<AppState>) -> Json<AgentSettings> {
@@ -259,23 +216,16 @@ pub(super) async fn update_agent_settings(
         config.main_agent.clone()
     };
     // Running chats pick the new agent up on their next turn.
-    let provider = state
-        .config
-        .read()
-        .await
-        .provider()
-        .cloned()
-        .unwrap_or_default();
-    state
-        .chat_manager
-        .apply_agent_settings(&provider, &saved)
-        .await;
+    state.chat_manager.apply_agent_settings(&saved).await;
 
     Ok(Json(saved))
 }
 
 #[derive(Deserialize)]
 pub(super) struct ModelQuery {
+    /// Provider to ask; the default when omitted.
+    provider: Option<String>,
+    /// Unsaved values from the settings form win over the saved provider.
     api_key: Option<String>,
     provider_url: Option<String>,
 }
@@ -286,60 +236,59 @@ pub(super) struct ModelListResponse {
     error: Option<String>,
 }
 
-pub(super) async fn list_models_saved(State(state): State<AppState>) -> Json<ModelListResponse> {
-    list_models(
-        State(state),
-        Json(ModelQuery {
-            api_key: None,
-            provider_url: None,
-        }),
-    )
-    .await
+pub(super) async fn list_models_saved(
+    State(state): State<AppState>,
+    Query(query): Query<ProviderParam>,
+) -> Json<ModelListResponse> {
+    fetch_models(&state, query.provider.as_deref(), None, None).await
+}
+
+#[derive(Deserialize)]
+pub(super) struct ProviderParam {
+    provider: Option<String>,
 }
 
 pub(super) async fn list_models(
     State(state): State<AppState>,
     Json(req): Json<ModelQuery>,
 ) -> Json<ModelListResponse> {
-    // Unsaved values from the settings form win over the stored config.
-    let mut provider = state
-        .config
-        .read()
-        .await
-        .provider()
-        .cloned()
-        .unwrap_or_default();
-    if let Some(key) = req.api_key.filter(|k| !k.is_empty()) {
+    fetch_models(&state, req.provider.as_deref(), req.api_key, req.provider_url).await
+}
+
+async fn fetch_models(
+    state: &AppState,
+    provider_id: Option<&str>,
+    api_key: Option<String>,
+    provider_url: Option<String>,
+) -> Json<ModelListResponse> {
+    let failed = |error: String| {
+        Json(ModelListResponse {
+            models: vec![],
+            error: Some(error),
+        })
+    };
+    let mut provider = match state.config.read().await.provider_named(provider_id) {
+        Ok(provider) => provider.clone(),
+        Err(error) => return failed(error.to_string()),
+    };
+    if let Some(key) = api_key.filter(|key| !key.is_empty()) {
         provider.api_key = key;
     }
-    if let Some(url) = req.provider_url.filter(|u| !u.is_empty()) {
+    if let Some(url) = provider_url.filter(|url| !url.is_empty()) {
         provider.base_url = url;
     }
-    let api_key = provider.api_key;
-    let provider_url = provider.base_url;
-
-    if api_key.is_empty() {
-        return Json(ModelListResponse {
-            models: vec![],
-            error: Some("API key not configured".to_string()),
-        });
+    if provider.api_key.is_empty() {
+        return failed("API key not configured".to_string());
     }
-
-    let config = OpenAIConfig::new(api_key).with_base_url(provider_url);
-    let provider = config.client();
-
-    match provider.list_models().await {
-        Ok(model_list) => {
-            let models: Vec<String> = model_list.data.iter().map(|m| m.id.clone()).collect();
-            Json(ModelListResponse {
-                models,
-                error: None,
-            })
-        }
-        Err(e) => Json(ModelListResponse {
-            models: vec![],
-            error: Some(e.to_string()),
+    let client = OpenAIConfig::new(provider.api_key)
+        .with_base_url(provider.base_url)
+        .client();
+    match client.list_models().await {
+        Ok(list) => Json(ModelListResponse {
+            models: list.data.iter().map(|model| model.id.clone()).collect(),
+            error: None,
         }),
+        Err(error) => failed(error.to_string()),
     }
 }
 
@@ -347,37 +296,29 @@ pub(super) async fn create_session(
     State(state): State<AppState>,
     Json(req): Json<CreateSessionRequest>,
 ) -> Result<Json<CreateSessionResponse>, (StatusCode, String)> {
-    let session_id = new_session(&state, req.api_key, req.model).await?;
+    let session_id = new_session(&state, req.model, req.provider.as_deref()).await?;
     Ok(Json(CreateSessionResponse { session_id }))
 }
 
 async fn new_session(
     state: &AppState,
-    requested_key: Option<String>,
     requested_model: Option<String>,
+    provider_id: Option<&str>,
 ) -> Result<String, (StatusCode, String)> {
     let saved = state.config.read().await.clone();
-    let mut provider = saved.provider().cloned().unwrap_or_default();
-    // A key sent by the form is a one-off override; it is not written to the settings.
-    if let Some(key) = requested_key.filter(|k| !k.is_empty()) {
-        provider.api_key = key;
-    }
-    let model = requested_model.unwrap_or(saved.model);
-    let settings = saved.main_agent.clone();
-
-    let session_id = state
+    let provider = saved.provider_named(provider_id).map_err(bad_request)?;
+    let model = requested_model.unwrap_or_else(|| saved.model.clone());
+    state
         .chat_manager
-        .create_session(&provider, &model, &settings)
+        .create_session(provider, &model, &saved.main_agent)
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    Ok(session_id)
+        .map_err(internal)
 }
 
 #[derive(Deserialize)]
 pub(super) struct CreateSessionRequest {
-    api_key: Option<String>,
     model: Option<String>,
+    provider: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -397,9 +338,8 @@ pub(super) async fn list_sessions(
 #[derive(Deserialize)]
 pub(super) struct UpdateSessionRequest {
     title: Option<String>,
-    // An empty string clears the workspace.
+    /// This chat's folder; an empty string means none.
     workspace: Option<String>,
-    // An empty string switches the chat back to the main agent.
 }
 
 pub(super) async fn update_session(
@@ -432,14 +372,17 @@ pub(super) async fn update_session(
             "" => None,
             path => Some(Workspace::open(path).map_err(bad_request)?),
         };
-        // The folder is shared by every chat, so it is remembered in the settings.
         state
             .chat_manager
-            .set_default_workspace(folder.as_ref())
-            .await;
-        let mut config = state.config.write().await;
-        config.workspace = folder.map(|w| w.root().to_string_lossy().to_string());
-        config.save(state.store.as_ref()).map_err(internal)?;
+            .set_workspace(&session_id, folder.clone())
+            .await
+            .map_err(not_found)?;
+        // A folder picked for a chat is remembered, so it can be picked again.
+        if let Some(folder) = folder {
+            let mut config = state.config.write().await;
+            config.add_workspace(folder.root().to_string_lossy().to_string());
+            config.save(state.store.as_ref()).map_err(internal)?;
+        }
     }
 
     Ok(StatusCode::NO_CONTENT)
@@ -457,68 +400,69 @@ pub(super) async fn delete_session(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Serialize)]
+pub(super) struct MessagesResponse {
+    messages: Vec<ChatMessage>,
+    /// A turn is still being written; follow it to see the rest.
+    running: bool,
+}
+
 pub(super) async fn get_messages(
     State(state): State<AppState>,
     Query(query): Query<SessionQuery>,
-) -> Result<Json<Vec<ChatMessage>>, (StatusCode, String)> {
+) -> Result<Json<MessagesResponse>, (StatusCode, String)> {
     let session_id = query
         .session_id
         .ok_or((StatusCode::BAD_REQUEST, "session_id required".to_string()))?;
-    let messages = state
+    let (messages, running) = state
         .chat_manager
         .get_messages(&session_id)
         .await
         .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
-    Ok(Json(messages))
-}
-
-pub(super) async fn chat_handler(
-    State(state): State<AppState>,
-    Json(req): Json<ChatRequest>,
-) -> Result<Json<ChatResponse>, (StatusCode, String)> {
-    let requested_model = req.model.clone();
-    let session_id = match req.session_id.filter(|id| !id.is_empty()) {
-        Some(id) => id,
-        None => new_session(&state, req.api_key, requested_model.clone()).await?,
-    };
-
-    let (provider, settings) = {
-        let config = state.config.read().await;
-        (
-            config.provider().cloned().unwrap_or_default(),
-            config.main_agent.clone(),
-        )
-    };
-    let response = state
-        .chat_manager
-        .send_message(
-            &session_id,
-            &req.message,
-            requested_model.as_deref(),
-            &provider,
-            &settings,
-        )
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    let messages = state
-        .chat_manager
-        .get_messages(&session_id)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    Ok(Json(ChatResponse {
-        session_id,
-        response,
-        messages,
-    }))
+    Ok(Json(MessagesResponse { messages, running }))
 }
 
 #[derive(Deserialize)]
-pub(super) struct ChatStreamQuery {
+pub(super) struct ChatRequest {
     session_id: Option<String>,
     message: String,
     model: Option<String>,
+    /// Provider id; the chat's own (or the default) when omitted.
+    provider: Option<String>,
+}
+
+/// Starts a turn and answers at once. The reply is read from `chat_stream_handler`,
+/// by this client or any other, and the turn finishes either way.
+pub(super) async fn chat_handler(
+    State(state): State<AppState>,
+    Json(req): Json<ChatRequest>,
+) -> Result<(StatusCode, Json<CreateSessionResponse>), (StatusCode, String)> {
+    if req.message.trim().is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "message is required".to_string()));
+    }
+    let session_id = match req.session_id.filter(|id| !id.is_empty()) {
+        Some(id) => id,
+        None => new_session(&state, req.model.clone(), req.provider.as_deref()).await?,
+    };
+    let (providers, settings) = {
+        let config = state.config.read().await;
+        (config.providers.clone(), config.main_agent.clone())
+    };
+    state
+        .chat_manager
+        .start_turn(&session_id, &req.message, req.model.as_deref(), req.provider.as_deref(), &providers, &settings)
+        .await
+        .map_err(|error| {
+            let status = if error.downcast_ref::<Busy>().is_some() {
+                StatusCode::CONFLICT
+            } else if error.to_string().contains("Session not found") {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            (status, error.to_string())
+        })?;
+    Ok((StatusCode::ACCEPTED, Json(CreateSessionResponse { session_id })))
 }
 
 /// A request that abandons its response as soon as the reply has started.
@@ -540,77 +484,203 @@ pub(super) async fn chat_cancel_handler(
     }
 }
 
-/// The same turn as `chat_handler`, sent as SSE: `delta` events carry text as it
-/// arrives, then `done` or `error`.
+#[derive(Deserialize)]
+pub(super) struct FollowQuery {
+    session_id: String,
+    /// Events already seen, so a reconnect resumes instead of starting over.
+    #[serde(default)]
+    from: usize,
+}
+
+/// Follows the running turn of a chat as SSE: `user`, `tool` and `delta` events, then
+/// `error` if it failed and `done`. Every `data` field is JSON. Joining late replays the
+/// turn from the start; closing this connection does not stop the turn. No turn: 204.
 pub(super) async fn chat_stream_handler(
     State(state): State<AppState>,
-    Query(query): Query<ChatStreamQuery>,
-) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, (StatusCode, String)> {
-    let session_id = match query.session_id.filter(|id| !id.is_empty()) {
-        Some(id) => id,
-        None => new_session(&state, None, query.model.clone()).await?,
+    Query(query): Query<FollowQuery>,
+) -> Response {
+    let Some(turn) = state.chat_manager.turn(&query.session_id).await else {
+        return StatusCode::NO_CONTENT.into_response();
     };
-
-    let (provider, settings) = {
-        let config = state.config.read().await;
-        (
-            config.provider().cloned().unwrap_or_default(),
-            config.main_agent.clone(),
-        )
-    };
-    // Deltas are produced by a task, so the response starts before the model answers.
-    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let task_session_id = session_id.clone();
-    tokio::spawn(async move {
-        let result = state
-            .chat_manager
-            .send_message_stream(
-                &task_session_id,
-                &query.message,
-                query.model.as_deref(),
-                &provider,
-                &settings,
-            )
-            .await;
-        let mut deltas = match result {
-            Ok(deltas) => deltas,
-            Err(error) => {
-                tracing::warn!(%error, "chat stream failed to start");
-                let _ = sender.send(Err(error.to_string()));
-                return;
-            }
-        };
-        // Keeps running when the client disconnects, so the turn is still saved.
-        while let Some(delta) = deltas.next().await {
-            let _ = sender.send(delta);
-        }
+    let events = turn.follow(query.from).map(|(kind, data)| {
+        Ok::<_, std::convert::Infallible>(Event::default().event(kind).data(data.to_string()))
     });
+    // Keep-alive comments stop proxies from closing the stream while a tool runs quietly.
+    Sse::new(events).keep_alive(KeepAlive::default()).into_response()
+}
 
-    let events = stream! {
-        yield Ok(Event::default().event("session").data(session_id));
-        let mut receiver = receiver;
-        while let Some(delta) = receiver.recv().await {
-            // One event per line: axum allows a single data field per event.
-            let batch: Vec<Event> = match delta {
-                Ok(text) => match text.strip_prefix(crate::backend::chat::TOOL_DELTA) {
-                    // A tool call rides the same stream, marked so the page can style it.
-                    Some(call) => vec![Event::default().event("tool").data(call)],
-                    None => text
-                        .split_inclusive('\n')
-                        .map(|line| {
-                            Event::default()
-                                .event("delta")
-                                .data(line.trim_end_matches('\n'))
-                        })
-                        .collect(),
-                },
-                Err(error) => vec![Event::default().event("error").data(error)],
-            };
-            for event in batch {
-                yield Ok(event);
-            }
-        }
-        yield Ok(Event::default().event("done").data(""));
-    };
-    Ok(Sse::new(events))
+#[derive(Serialize)]
+pub(super) struct WorkspacesResponse {
+    workspaces: Vec<String>,
+    /// Where new chats start.
+    default: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct WorkspaceBody {
+    path: String,
+}
+
+fn workspaces_of(config: &AppConfig) -> Json<WorkspacesResponse> {
+    Json(WorkspacesResponse {
+        workspaces: config.workspaces.clone(),
+        default: config.workspace.clone(),
+    })
+}
+
+/// Saves the list and points new chats at the default, so every change goes one way.
+async fn commit_workspaces(
+    state: &AppState,
+    config: &AppConfig,
+) -> Result<Json<WorkspacesResponse>, (StatusCode, String)> {
+    config.save(state.store.as_ref()).map_err(internal)?;
+    let default = config.workspace.as_deref().and_then(|path| Workspace::open(path).ok());
+    state.chat_manager.set_default_workspace(default.as_ref()).await;
+    Ok(workspaces_of(config))
+}
+
+fn open_folder(path: &str) -> Result<String, (StatusCode, String)> {
+    let folder = Workspace::open(path.trim()).map_err(bad_request)?;
+    Ok(folder.root().to_string_lossy().to_string())
+}
+
+pub(super) async fn get_workspaces(State(state): State<AppState>) -> Json<WorkspacesResponse> {
+    workspaces_of(&*state.config.read().await)
+}
+
+pub(super) async fn add_workspace(
+    State(state): State<AppState>,
+    Json(body): Json<WorkspaceBody>,
+) -> Result<Json<WorkspacesResponse>, (StatusCode, String)> {
+    let path = open_folder(&body.path)?;
+    let mut config = state.config.write().await;
+    config.add_workspace(path);
+    commit_workspaces(&state, &config).await
+}
+
+pub(super) async fn remove_workspace(
+    State(state): State<AppState>,
+    Query(query): Query<WorkspaceQuery>,
+) -> Result<Json<WorkspacesResponse>, (StatusCode, String)> {
+    let mut config = state.config.write().await;
+    config.remove_workspace(&query.path);
+    commit_workspaces(&state, &config).await
+}
+
+pub(super) async fn set_default_workspace(
+    State(state): State<AppState>,
+    Json(body): Json<WorkspaceBody>,
+) -> Result<Json<WorkspacesResponse>, (StatusCode, String)> {
+    let path = open_folder(&body.path)?;
+    let mut config = state.config.write().await;
+    config.add_workspace(path.clone());
+    config.workspace = Some(path);
+    commit_workspaces(&state, &config).await
+}
+
+#[derive(Serialize)]
+pub(super) struct ProviderView {
+    id: String,
+    /// What to show; the id for a provider that was written by hand.
+    name: String,
+    kind: String,
+    base_url: String,
+    /// Masked: the key is stored in plain text, so a page never gets to read it back.
+    api_key: String,
+    /// New chats use the default provider.
+    default: bool,
+}
+
+fn providers_of(config: &AppConfig) -> Json<Vec<ProviderView>> {
+    Json(
+        config
+            .providers
+            .iter()
+            .enumerate()
+            .map(|(at, provider)| ProviderView {
+                id: provider.id.clone(),
+                name: if provider.name.is_empty() { provider.id.clone() } else { provider.name.clone() },
+                kind: provider.kind.clone(),
+                base_url: provider.base_url.clone(),
+                api_key: mask_key(&provider.api_key),
+                default: at == 0,
+            })
+            .collect(),
+    )
+}
+
+pub(super) async fn get_providers(State(state): State<AppState>) -> Json<Vec<ProviderView>> {
+    providers_of(&*state.config.read().await)
+}
+
+#[derive(Deserialize)]
+pub(super) struct ProviderBody {
+    name: String,
+    base_url: String,
+    /// Missing or empty keeps the saved key.
+    api_key: Option<String>,
+}
+
+/// Adds a provider; its id is made from the name.
+pub(super) async fn add_provider(
+    State(state): State<AppState>,
+    Json(body): Json<ProviderBody>,
+) -> Result<Json<Vec<ProviderView>>, (StatusCode, String)> {
+    let mut config = state.config.write().await;
+    config
+        .add_provider(&body.name, &body.base_url, body.api_key.as_deref())
+        .map_err(bad_request)?;
+    save_providers(&state, &config)
+}
+
+pub(super) async fn put_provider(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(body): Json<ProviderBody>,
+) -> Result<Json<Vec<ProviderView>>, (StatusCode, String)> {
+    let mut config = state.config.write().await;
+    config
+        .update_provider(&id, &body.name, &body.base_url, body.api_key.as_deref())
+        .map_err(bad_request)?;
+    save_providers(&state, &config)
+}
+
+pub(super) async fn delete_provider(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<Vec<ProviderView>>, (StatusCode, String)> {
+    let mut config = state.config.write().await;
+    config.remove_provider(&id).map_err(bad_request)?;
+    save_providers(&state, &config)
+}
+
+pub(super) async fn default_provider(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<Vec<ProviderView>>, (StatusCode, String)> {
+    let mut config = state.config.write().await;
+    config.make_default_provider(&id).map_err(bad_request)?;
+    save_providers(&state, &config)
+}
+
+fn save_providers(
+    state: &AppState,
+    config: &AppConfig,
+) -> Result<Json<Vec<ProviderView>>, (StatusCode, String)> {
+    config.save(state.store.as_ref()).map_err(internal)?;
+    Ok(providers_of(config))
+}
+
+/// A plugin's page talks to its plugin here. The body is passed on untouched and the
+/// plugin's answer comes back as JSON; a plugin error is shown to the page as text.
+pub(super) async fn plugin_rpc(
+    State(state): State<AppState>,
+    UrlPath(plugin): UrlPath<String>,
+    Json(payload): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let extensions = state.chat_manager.extensions().await;
+    match extensions.rpc(&plugin, payload).await {
+        Ok(result) => Ok(Json(result)),
+        Err(error) => Err((StatusCode::BAD_REQUEST, error.to_string())),
+    }
 }

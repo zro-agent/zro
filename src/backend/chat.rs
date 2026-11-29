@@ -1,10 +1,10 @@
-use crate::backend::agent::{Agent, AgentSettings, MainAgent, ToolCallRecord};
+use crate::backend::agent::{AgentSettings, MainAgent, ToolCallRecord};
 use crate::backend::extensions::Extensions;
 use crate::backend::provider::ProviderConfig;
 use crate::backend::store::{Store, StoredSession};
+use crate::backend::turn::{Busy, Turn};
 use crate::backend::workspace::Workspace;
 use anyhow::{Result, anyhow, bail};
-use async_stream::stream;
 use futures::StreamExt;
 use rig_core::{
     completion::{
@@ -15,22 +15,23 @@ use rig_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Arc};
+use serde_json::json;
 use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
 /// A recorded tool call sits in the transcript as its own row, so reloads keep it.
 pub const TOOL_ROLE: &str = "tool";
 
-/// Marks a stream delta that carries a tool call instead of reply text.
-pub const TOOL_DELTA: &str = "\u{0}tool";
-
-/// Everything the model has called so far in this turn.
-fn take_calls(calls: &std::sync::Mutex<std::sync::mpsc::Receiver<ToolCallRecord>>) -> Vec<ToolCallRecord> {
-    calls
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .try_iter()
-        .collect()
+/// Moves the calls the model has made so far into `calls`, announcing each on the turn.
+fn drain_calls(
+    made: &std::sync::mpsc::Receiver<ToolCallRecord>,
+    calls: &mut Vec<ToolCallRecord>,
+    turn: &Turn,
+) {
+    for call in made.try_iter() {
+        turn.push("tool", serde_json::to_value(&call).unwrap_or_default());
+        calls.push(call);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,6 +45,9 @@ pub struct ChatMessage {
 pub struct SessionSummary {
     pub id: String,
     pub title: String,
+    pub model: String,
+    /// Id of the provider the chat uses; empty for old chats, which use the default.
+    pub provider: String,
     pub message_count: usize,
     pub workspace: Option<String>,
 }
@@ -54,14 +58,12 @@ pub struct ChatSession {
     pub messages: Vec<ChatMessage>,
     provider: ProviderConfig,
     model_name: String,
-    agent: Box<dyn Agent>,
+    agent: MainAgent,
     settings: AgentSettings,
     workspace: Option<Workspace>,
     store: Arc<Store>,
     // Set by a cancel request; the running stream checks it between fragments.
     cancel: Arc<std::sync::atomic::AtomicBool>,
-    /// Calls the model made in the turn being saved, as (question, name, args).
-    pending_tools: Vec<(String, String, String)>,
 }
 
 impl ChatSession {
@@ -76,13 +78,13 @@ impl ChatSession {
         store: Arc<Store>,
     ) -> Self {
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let agent = Box::new(MainAgent::with_extensions(
+        let agent = MainAgent::with_extensions(
             provider.model(&model_name),
             &settings,
             workspace.as_ref(),
             cancel.clone(),
             &Extensions::none(),
-        ));
+        );
         Self {
             id,
             title,
@@ -94,25 +96,7 @@ impl ChatSession {
             workspace,
             store,
             cancel,
-            pending_tools: Vec::new(),
         }
-    }
-
-    pub async fn send_message(
-        &mut self,
-        content: &str,
-        model_name: Option<&str>,
-        extensions: &Extensions,
-    ) -> Result<String> {
-        self.select_model(model_name, extensions);
-        // 120s so a hung provider fails instead of holding the session lock forever.
-        let response =
-            tokio::time::timeout(std::time::Duration::from_secs(120), self.complete(content))
-                .await
-                .map_err(|_| anyhow!("Model request timed out after 120s"))??;
-        // A successful turn is persisted; failed turns stay in memory until the next one.
-        self.save()?;
-        Ok(response)
     }
 
     /// Streams the reply. The caller saves the turn with `finish_stream` once it ends,
@@ -137,19 +121,28 @@ impl ChatSession {
         Ok((deltas, made))
     }
 
-    /// Records the user turn and the complete reply, then persists them.
-    /// An abandoned turn keeps only the question: half an answer is not history.
-    pub fn finish_stream(&mut self, content: &str, reply: &str, cancelled: bool) -> Result<()> {
+    /// Records the user turn, the calls the model made and the complete reply, then
+    /// persists them. An abandoned turn keeps only the question: half an answer is not history.
+    pub fn finish_stream(
+        &mut self,
+        content: &str,
+        reply: &str,
+        calls: &[ToolCallRecord],
+        cancelled: bool,
+    ) -> Result<()> {
         let reply = if cancelled { "" } else { reply };
-        let calls = std::mem::take(&mut self.pending_tools);
-        self.store.append_turn(&self.id, content, reply, &calls)?;
+        let rows: Vec<_> = calls
+            .iter()
+            .map(|call| (content.to_string(), call.name.clone(), call.args.clone()))
+            .collect();
+        self.store.append_turn(&self.id, content, reply, &rows)?;
         self.push("user", content);
         if cancelled {
             return Ok(());
         }
         // Calls come before the answer: the page shows them as its header line.
-        for (_, name, args) in &calls {
-            self.push(TOOL_ROLE, &format!("{name} {args}"));
+        for call in calls {
+            self.push(TOOL_ROLE, &format!("{} {}", call.name, call.args));
         }
         self.push("assistant", reply);
         Ok(())
@@ -199,67 +192,31 @@ impl ChatSession {
     /// Builds a fresh agent from the current model, settings, folder and plugins.
     /// History lives in `messages`, so nothing is lost by rebuilding.
     fn rebuild(&mut self, extensions: &Extensions) {
-        self.agent = Box::new(MainAgent::with_extensions(
+        self.agent = MainAgent::with_extensions(
             self.provider.model(&self.model_name),
             &self.settings,
             self.workspace.as_ref(),
             self.cancel.clone(),
             extensions,
-        ));
-    }
-
-    async fn complete(&mut self, content: &str) -> Result<String> {
-        self.messages.push(ChatMessage {
-            id: Uuid::new_v4().to_string(),
-            role: "user".to_string(),
-            content: content.to_string(),
-        });
-
-        let history: Vec<Message> = self
-            .messages
-            .iter()
-            .map(|m| match m.role.as_str() {
-                "user" => Message::from(UserContent::text(m.content.clone())),
-                "assistant" => Message::assistant(m.content.clone()),
-                _ => Message::from(UserContent::text(m.content.clone())),
-            })
-            .collect();
-
-        tracing::debug!(agent_id = %self.agent.metadata().id, "Running chat agent");
-        let (response_text, calls) = self.agent.respond(&history).await?;
-        self.record_calls(content, &calls);
-
-        self.messages.push(ChatMessage {
-            id: Uuid::new_v4().to_string(),
-            role: "assistant".to_string(),
-            content: response_text.clone(),
-        });
-
-        Ok(response_text)
-    }
-
-    /// Parks this turn's calls until the reply is saved, so they land in one transaction.
-    fn record_calls(&mut self, content: &str, calls: &[ToolCallRecord]) {
-        self.pending_tools = calls
-            .iter()
-            .map(|call| (content.to_string(), call.name.clone(), call.args.clone()))
-            .collect();
+        );
     }
 
     pub fn get_messages(&self) -> &[ChatMessage] {
         &self.messages
     }
 
-    // Applies current provider, folder and agent config to the next turn; history is kept.
+    // Applies the provider and agent config this turn runs with; history is kept.
     fn apply_settings(
         &mut self,
         provider: &ProviderConfig,
         settings: &AgentSettings,
-        workspace: Option<&Workspace>,
         extensions: &Extensions,
     ) {
-        self.workspace = workspace.cloned();
         self.provider = provider.clone();
+        self.set_settings(settings, extensions);
+    }
+
+    fn set_settings(&mut self, settings: &AgentSettings, extensions: &Extensions) {
         self.settings = settings.clone();
         self.rebuild(extensions);
     }
@@ -270,16 +227,34 @@ impl ChatSession {
     }
 
     fn save(&self) -> Result<()> {
-        self.store.update_session(
-            &self.id,
-            &self.title,
-            self.workspace.as_ref().and_then(|w| w.root().to_str()),
-        )
+        self.store.update_session(&StoredSession {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            model: self.model_name.clone(),
+            provider: self.provider.id.clone(),
+            workspace: self.workspace.as_ref().and_then(|w| w.root().to_str()).map(str::to_string),
+        })
     }
 }
 
 fn default_title() -> String {
     "New chat".to_string()
+}
+
+/// The provider a turn runs on: the one asked for, else the one the chat already uses,
+/// else the first. Asking for an id that is not configured is an error.
+fn pick_provider<'a>(
+    providers: &'a [ProviderConfig],
+    asked: Option<&str>,
+    current: &str,
+) -> Result<&'a ProviderConfig> {
+    let find = |id: &str| providers.iter().find(|provider| provider.id == id);
+    match asked.filter(|id| !id.is_empty()) {
+        Some(id) => find(id).ok_or_else(|| anyhow!("Unknown provider: {id}")),
+        None => find(current)
+            .or(providers.first())
+            .ok_or_else(|| anyhow!("No provider is configured")),
+    }
 }
 
 pub struct ChatManager {
@@ -289,6 +264,9 @@ pub struct ChatManager {
     workspace: RwLock<Option<Workspace>>,
     /// The plugins every agent is built with, swapped by `/reload`.
     extensions: RwLock<Extensions>,
+    /// The turn running in each chat, if any. A turn is saved and removed under this
+    /// lock, so a reader sees it either running or stored, never both.
+    turns: Mutex<HashMap<String, Arc<Turn>>>,
 }
 
 /// Ids reach SQL and URLs, so anything but one of our UUIDs is rejected up front.
@@ -303,6 +281,7 @@ impl ChatManager {
             store,
             workspace: RwLock::new(None),
             extensions: RwLock::new(Extensions::none()),
+            turns: Mutex::new(HashMap::new()),
         })
     }
 
@@ -348,18 +327,9 @@ impl ChatManager {
         self.workspace.read().await.clone()
     }
 
-    /// Switches every chat, open or new, to `workspace`; the next turn uses it.
+    /// The folder new chats start in. Chats already open keep theirs.
     pub async fn set_default_workspace(&self, workspace: Option<&Workspace>) {
         *self.workspace.write().await = workspace.cloned();
-        let extensions = self.extensions.read().await.clone();
-        let sessions: Vec<_> = self.sessions.read().await.values().cloned().collect();
-        for session in sessions {
-            // A chat in the middle of a turn picks the folder up on its next one.
-            if let Ok(mut session) = session.try_lock() {
-                session.set_workspace(workspace.cloned(), &extensions);
-                session.save().ok();
-            }
-        }
     }
 
     pub async fn create_session(
@@ -384,6 +354,7 @@ impl ChatManager {
             id: id.clone(),
             title: default_title(),
             model: model.to_string(),
+            provider: provider.id.clone(),
             workspace: workspace.and_then(|w| w.root().to_str().map(str::to_string)),
         })?;
         self.sessions
@@ -407,8 +378,11 @@ impl ChatManager {
             .find(|session| session.id == id)
             .ok_or_else(|| anyhow!("Session not found"))?;
         let messages = self.store.messages(id)?;
-        // Placeholder until the next turn refreshes it from the stored settings.
-        let provider = ProviderConfig::default();
+        // Keeps only the id until the next turn fills in the rest from the settings.
+        let provider = ProviderConfig {
+            id: stored.provider,
+            ..ProviderConfig::default()
+        };
         // A workspace that has since been deleted or moved is dropped rather than failing the load.
         let workspace = stored
             .workspace
@@ -435,118 +409,121 @@ impl ChatManager {
         Ok(stored)
     }
 
-    pub async fn send_message(
-        &self,
+    /// Starts a turn and returns at once; the answer is written to the chat's `Turn`,
+    /// which clients follow with `turn`. The turn runs to the end and is saved whether
+    /// or not anyone is watching.
+    pub async fn start_turn(
+        self: &Arc<Self>,
         session_id: &str,
         content: &str,
         model_name: Option<&str>,
-        provider: &ProviderConfig,
+        provider_id: Option<&str>,
+        providers: &[ProviderConfig],
         settings: &AgentSettings,
-    ) -> Result<String> {
+    ) -> Result<()> {
         let session = self.session(session_id).await?;
-        let mut session = session.lock().await;
-        // Sessions loaded from disk start with placeholder provider config; refresh it every turn.
-        let extensions = self.extensions().await;
-        session.apply_settings(
-            provider,
-            settings,
-            self.default_workspace().await.as_ref(),
-            &extensions,
-        );
-        session.send_message(content, model_name, &extensions).await
-    }
+        let turn = Arc::new(Turn::new());
+        {
+            let mut turns = self.turns.lock().await;
+            if turns.contains_key(session_id) {
+                return Err(Busy.into());
+            }
+            turns.insert(session_id.to_string(), turn.clone());
+        }
+        turn.push("user", json!(content));
 
-    /// Starts a streamed reply. The returned stream holds the session lock until it
-    /// ends, then records and saves the turn there.
-    pub async fn send_message_stream(
-        &self,
-        session_id: &str,
-        content: &str,
-        model_name: Option<&str>,
-        provider: &ProviderConfig,
-        settings: &AgentSettings,
-    ) -> Result<WasmBoxedStream<'static, Result<String, String>>> {
-        let session = self.session(session_id).await?;
-        let (deltas, calls, cancel) = {
-            let mut locked = session.lock().await;
-            let extensions = self.extensions().await;
-            locked.apply_settings(
-                provider,
-                settings,
-                self.default_workspace().await.as_ref(),
-                &extensions,
-            );
-            let (deltas, calls) = locked
-                .send_message_stream(content, model_name, &extensions)
-                .await?;
-            (deltas, calls, locked.cancel.clone())
-        };
+        let manager = self.clone();
+        let id = session_id.to_string();
         let content = content.to_string();
-        let mut reply = String::new();
-        // A sync channel is not Send-safe across awaits; a Mutex makes it so.
-        let calls = std::sync::Mutex::new(calls);
-        let items = stream! {
-            let mut deltas = deltas;
-            loop {
-                // Tool calls are announced as they arrive, before the answer text.
-                let calls_now: Vec<ToolCallRecord> = take_calls(&calls);
-                for call in calls_now {
-                    let line = serde_json::to_string(&call).unwrap_or_default();
-                    yield Ok(format!("{TOOL_DELTA}{line}"));
-                }
-                let delta = match deltas.next().await {
-                    Some(delta) => delta,
-                    None => break,
-                };
-                match delta {
-                    Ok(fragment) => {
-                        reply.push_str(&fragment);
-                        yield Ok(fragment);
-                    }
-                    Err(error) => {
-                        // Whatever arrived before the failure is still worth keeping.
-                        drop(deltas);
-                        for call in take_calls(&calls) {
-                            let line = serde_json::to_string(&call).unwrap_or_default();
-                            yield Ok(format!("{TOOL_DELTA}{line}"));
-                        }
-                        let mut locked = session.lock().await;
-                        // The agent's stream is gone, so its sender is closed and this ends.
-                        locked.pending_tools = take_calls(&calls)
-                            .into_iter()
-                            .map(|call| (content.clone(), call.name, call.args))
-                            .collect();
-                        let saved = locked.finish_stream(&content, &reply, false);
-                        if let Err(error) = saved {
-                            tracing::warn!(%error, "turn could not be saved");
-                        }
-                        yield Err(error);
-                        return;
+        let model_name = model_name.map(str::to_string);
+        let provider_id = provider_id.map(str::to_string);
+        let (providers, settings) = (providers.to_vec(), settings.clone());
+        tokio::spawn(async move {
+            let ran = manager
+                .stream_turn(&session, &turn, &content, model_name.as_deref(), provider_id.as_deref(), &providers, &settings)
+                .await;
+            // Save and unlist together.
+            let mut turns = manager.turns.lock().await;
+            // The reply, when the turn ran clean to the end and was saved.
+            let mut finished = None;
+            match ran {
+                Ok((reply, calls, error)) => {
+                    let mut session = session.lock().await;
+                    let cancelled = session.cancel.load(std::sync::atomic::Ordering::Relaxed);
+                    let saved = session.finish_stream(&content, &reply, &calls, cancelled);
+                    match error.or_else(|| saved.err().map(|e| e.to_string())) {
+                        Some(error) => turn.push("error", json!(error)),
+                        None if !cancelled => finished = Some(reply),
+                        None => {}
                     }
                 }
+                Err(error) => turn.push("error", json!(error.to_string())),
             }
-            for call in take_calls(&calls) {
-                let line = serde_json::to_string(&call).unwrap_or_default();
-                yield Ok(format!("{TOOL_DELTA}{line}"));
+            turns.remove(&id);
+            drop(turns);
+            turn.push("done", json!(null));
+            // Plugins hear about it last, so a slow one never holds up the reply.
+            if let Some(reply) = finished {
+                manager.extensions().await.after_turn(&content, &reply).await;
             }
-            let cancelled = cancel.load(std::sync::atomic::Ordering::Relaxed);
-            let mut locked = session.lock().await;
-            locked.pending_tools = take_calls(&calls)
-                .into_iter()
-                .map(|call| (content.clone(), call.name, call.args))
-                .collect();
-            let saved = locked.finish_stream(&content, &reply, cancelled);
-            if let Err(error) = saved {
-                yield Err(error.to_string());
-            }
-        };
-        Ok(Box::pin(items))
+        });
+        Ok(())
     }
 
-    /// Every row, tool calls included: the page shows those as quiet notes.
-    pub async fn get_messages(&self, session_id: &str) -> Result<Vec<ChatMessage>> {
+    /// Runs the model and writes what it says to the turn. Returns the reply, the calls
+    /// it made and the error that cut it short, if any. Nothing is saved here.
+    async fn stream_turn(
+        &self,
+        session: &Mutex<ChatSession>,
+        turn: &Turn,
+        content: &str,
+        model_name: Option<&str>,
+        provider_id: Option<&str>,
+        providers: &[ProviderConfig],
+        settings: &AgentSettings,
+    ) -> Result<(String, Vec<ToolCallRecord>, Option<String>)> {
+        let extensions = self.extensions().await;
+        // Plugins may rewrite the message for the model; history keeps what the user typed.
+        let prompt = extensions.before_turn(content).await.map_err(|reason| anyhow!(reason))?;
+        let (mut deltas, made) = {
+            let mut session = session.lock().await;
+            let provider = pick_provider(providers, provider_id, &session.provider.id)?;
+            session.apply_settings(provider, settings, &extensions);
+            session.send_message_stream(&prompt, model_name, &extensions).await?
+        };
+        let (mut reply, mut calls, mut error) = (String::new(), Vec::new(), None);
+        while let Some(delta) = deltas.next().await {
+            // Tool calls are announced before the text that follows them.
+            drain_calls(&made, &mut calls, turn);
+            match delta {
+                Ok(text) => {
+                    reply.push_str(&text);
+                    turn.push("delta", json!(text));
+                }
+                Err(message) => {
+                    error = Some(message);
+                    break;
+                }
+            }
+        }
+        // Dropping the stream closes the agent's sender, so nothing arrives after this.
+        drop(deltas);
+        drain_calls(&made, &mut calls, turn);
+        Ok((reply, calls, error))
+    }
+
+    /// The turn running in this chat, for a client to follow.
+    pub async fn turn(&self, session_id: &str) -> Option<Arc<Turn>> {
+        self.turns.lock().await.get(session_id).cloned()
+    }
+
+    /// Every row, tool calls included (the page shows those as quiet notes), and whether
+    /// a turn is still running whose rows are not here yet.
+    pub async fn get_messages(&self, session_id: &str) -> Result<(Vec<ChatMessage>, bool)> {
         let session = self.session(session_id).await?;
-        Ok(session.lock().await.get_messages().to_vec())
+        let turns = self.turns.lock().await;
+        let messages = session.lock().await.get_messages().to_vec();
+        Ok((messages, turns.contains_key(session_id)))
     }
 
     pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>> {
@@ -562,6 +539,8 @@ impl ChatManager {
                         SessionSummary {
                             id: id.clone(),
                             title: session.title.clone(),
+                            model: session.model_name.clone(),
+                            provider: session.provider.id.clone(),
                             message_count: session
                                 .messages
                                 .iter()
@@ -584,6 +563,8 @@ impl ChatManager {
             .map(|stored| {
                 // Skip the message count query for sessions that are mid-turn.
                 cached.get(&stored.id).cloned().unwrap_or(SessionSummary {
+                    model: stored.model,
+                    provider: stored.provider,
                     message_count: self
                         .store
                         .messages(&stored.id)
@@ -640,29 +621,20 @@ impl ChatManager {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub async fn set_workspace(&self, session_id: &str, workspace: Option<&str>) -> Result<()> {
-        let opened = match workspace.map(str::trim).filter(|path| !path.is_empty()) {
-            Some(path) => Some(Workspace::open(path)?),
-            None => None,
-        };
+    /// Points one chat at a folder (or none); its next turn works there.
+    pub async fn set_workspace(&self, session_id: &str, workspace: Option<Workspace>) -> Result<()> {
+        let extensions = self.extensions().await;
         let session = self.session(session_id).await?;
         let mut session = session.lock().await;
-        session.set_workspace(opened, &Extensions::none());
+        session.set_workspace(workspace, &extensions);
         session.save()
     }
 
-    pub async fn apply_agent_settings(&self, provider: &ProviderConfig, settings: &AgentSettings) {
-        let workspace = self.default_workspace().await;
+    pub async fn apply_agent_settings(&self, settings: &AgentSettings) {
         let extensions = self.extensions().await;
         let sessions: Vec<_> = self.sessions.read().await.values().cloned().collect();
         for session in sessions {
-            session.lock().await.apply_settings(
-                provider,
-                settings,
-                workspace.as_ref(),
-                &extensions,
-            );
+            session.lock().await.set_settings(settings, &extensions);
         }
     }
 }
@@ -670,6 +642,7 @@ impl ChatManager {
 #[cfg(test)]
 mod tests {
     use super::{AgentSettings, ChatManager, ChatSession, TOOL_ROLE};
+    use crate::backend::agent::ToolCallRecord;
     use crate::backend::provider::ProviderConfig;
     use crate::backend::extensions::Extensions;
     use crate::backend::store::StoredSession;
@@ -709,6 +682,7 @@ mod tests {
                 id: "s1".into(),
                 title: "t".into(),
                 model: "default".into(),
+                provider: String::new(),
                 workspace: None,
             })
             .unwrap();
@@ -723,13 +697,12 @@ mod tests {
             store.clone(),
         );
 
-        session.pending_tools = vec![(
-            "list the files".into(),
-            "bash".into(),
-            r#"{"cmd":"ls"}"#.into(),
-        )];
+        let call = ToolCallRecord {
+            name: "bash".into(),
+            args: r#"{"cmd":"ls"}"#.into(),
+        };
         session
-            .finish_stream("list the files", "three files", false)
+            .finish_stream("list the files", "three files", &[call], false)
             .unwrap();
 
         // The model is reminded of what it ran, every turn after that one.
@@ -791,9 +764,8 @@ mod tests {
             ..ProviderConfig::default()
         };
 
-        session.apply_settings(&provider, &settings, None, &Extensions::none());
+        session.apply_settings(&provider, &settings, &Extensions::none());
 
-        assert_eq!(session.agent.metadata().name, "Rig");
         assert_eq!(session.settings, settings);
         assert_eq!(session.model_name, "default");
     }
@@ -829,16 +801,8 @@ mod tests {
             .await
             .unwrap();
 
-        manager
-            .set_workspace(&id, Some(workspace_dir.path().to_str().unwrap()))
-            .await
-            .unwrap();
-        assert!(
-            manager
-                .set_workspace(&id, Some("/definitely/not/here"))
-                .await
-                .is_err()
-        );
+        let folder = crate::backend::workspace::Workspace::open(workspace_dir.path().to_str().unwrap());
+        manager.set_workspace(&id, Some(folder.unwrap())).await.unwrap();
 
         let root = std::fs::canonicalize(workspace_dir.path()).unwrap();
         let sessions = manager.list_sessions().await.unwrap();
@@ -855,7 +819,7 @@ mod tests {
         );
 
         // Clearing the workspace forgets it.
-        reopened.set_workspace(&id, Some("   ")).await.unwrap();
+        reopened.set_workspace(&id, None).await.unwrap();
         assert!(
             reopened.list_sessions().await.unwrap()[0]
                 .workspace
@@ -909,5 +873,94 @@ mod tests {
                 .unwrap();
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].id, id);
+    }
+
+    /// A turn belongs to the server: it runs on one at a time, any client can follow it
+    /// from the start, and it is saved and unlisted together.
+    #[tokio::test]
+    async fn a_turn_runs_alone_is_followed_from_the_start_and_saved() {
+        use futures::StreamExt;
+        let dir = tempfile::tempdir().unwrap();
+        let manager = std::sync::Arc::new(open(dir.path()));
+        // Nothing listens on port 1, so the model call fails fast and the turn ends in an error.
+        let provider = ProviderConfig {
+            base_url: "http://127.0.0.1:1/v1".into(),
+            ..test_provider()
+        };
+        let settings = AgentSettings::default();
+        let id = manager.create_session(&provider, "default", &settings).await.unwrap();
+
+        manager.start_turn(&id, "hello", None, None, std::slice::from_ref(&provider), &settings).await.unwrap();
+        let again = manager.start_turn(&id, "again", None, None, std::slice::from_ref(&provider), &settings).await;
+        assert!(again.unwrap_err().downcast_ref::<crate::backend::turn::Busy>().is_some());
+
+        let turn = manager.turn(&id).await.expect("the turn is running");
+        let kinds: Vec<_> = turn.follow(0).map(|(kind, _)| kind).collect().await;
+        assert_eq!(kinds.first(), Some(&"user"));
+        assert_eq!(kinds.last(), Some(&"done"));
+        assert!(kinds.contains(&"error"), "{kinds:?}");
+
+        // Done means saved and unlisted: the question is stored and the chat is free again.
+        assert!(manager.turn(&id).await.is_none());
+        let (messages, running) = manager.get_messages(&id).await.unwrap();
+        assert!(!running);
+        assert_eq!(messages[0].content, "hello");
+        manager.start_turn(&id, "next", None, None, std::slice::from_ref(&provider), &settings).await.unwrap();
+    }
+
+    /// Each chat keeps the folder it was given; changing the default only affects new chats.
+    #[tokio::test]
+    async fn chats_keep_their_own_folder() {
+        use crate::backend::workspace::Workspace;
+        let (_dir, manager) = manager();
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let open = |dir: &tempfile::TempDir| Workspace::open(dir.path().to_str().unwrap()).unwrap();
+        let settings = AgentSettings::default();
+
+        manager.set_default_workspace(Some(&open(&a))).await;
+        let first = manager.create_session(&test_provider(), "m", &settings).await.unwrap();
+        manager.set_default_workspace(Some(&open(&b))).await;
+        let second = manager.create_session(&test_provider(), "m", &settings).await.unwrap();
+
+        let folder = |id: &str, sessions: &[super::SessionSummary]| {
+            sessions.iter().find(|s| s.id == id).and_then(|s| s.workspace.clone())
+        };
+        let sessions = manager.list_sessions().await.unwrap();
+        assert_eq!(folder(&first, &sessions).as_deref(), open(&a).root().to_str());
+        assert_eq!(folder(&second, &sessions).as_deref(), open(&b).root().to_str());
+
+        manager.set_workspace(&first, Some(open(&b))).await.unwrap();
+        let sessions = manager.list_sessions().await.unwrap();
+        assert_eq!(folder(&first, &sessions).as_deref(), open(&b).root().to_str());
+    }
+
+    /// A chat remembers its provider and model, and a turn can switch to another provider.
+    #[tokio::test]
+    async fn a_chat_remembers_its_provider_and_model() {
+        let (dir, manager) = manager();
+        let other = ProviderConfig { id: "other".into(), ..test_provider() };
+        let providers = [test_provider(), other];
+        let id = manager
+            .create_session(&providers[0], "m1", &AgentSettings::default())
+            .await
+            .unwrap();
+        assert_eq!(manager.list_sessions().await.unwrap()[0].provider, providers[0].id);
+
+        // A turn asks for a provider by id; without one the chat keeps its own.
+        assert_eq!(super::pick_provider(&providers, Some("other"), "default").unwrap().id, "other");
+        assert_eq!(super::pick_provider(&providers, None, "other").unwrap().id, "other");
+        assert_eq!(super::pick_provider(&providers, None, "gone").unwrap().id, "default");
+        assert!(super::pick_provider(&providers, Some("nope"), "default").is_err());
+
+        // Switching provider and model is stored with the chat.
+        let session = manager.session(&id).await.unwrap();
+        {
+            let mut session = session.lock().await;
+            session.apply_settings(&providers[1], &AgentSettings::default(), &Extensions::none());
+            session.model_name = "m2".into();
+            session.save().unwrap();
+        }
+        let reopened = open(dir.path()).list_sessions().await.unwrap();
+        assert_eq!((reopened[0].provider.as_str(), reopened[0].model.as_str()), ("other", "m2"));
     }
 }

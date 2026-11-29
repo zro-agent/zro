@@ -3,7 +3,7 @@ mod menu;
 mod web;
 
 use crate::backend::chat::ChatManager;
-use crate::backend::config::{AppConfig, DEFAULT_HOST, DEFAULT_PORT};
+use crate::backend::config::{self, AppConfig, DEFAULT_HOST};
 use crate::backend::store::Store;
 use crate::backend::workspace::Workspace;
 use anyhow::{Result, bail, ensure};
@@ -11,7 +11,7 @@ use axum::serve;
 use menu::{MenuAction, ServerInfo, ServerStatus, TerminalMenu};
 use std::{
     net::{SocketAddr, TcpStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     sync::Arc,
     time::Duration,
@@ -37,6 +37,10 @@ async fn build_app(store: Arc<Store>, workspace: Option<&Workspace>) -> Result<a
     let data_dir = AppConfig::data_dir();
     let chat_manager =
         Arc::new(ChatManager::new(store.clone())?.with_workspace(workspace.cloned()));
+    // Bundled plugins are put in place first, so they load like any other.
+    if let Some(binaries) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
+        crate::backend::bundled::install(&data_dir.join("extensions"), &binaries);
+    }
     // Plugins start with the server; a broken one is logged and skipped.
     chat_manager.load_extensions().await;
     let mut config = AppConfig::load(&store)?;
@@ -191,7 +195,7 @@ async fn run_interactive() -> Result<()> {
     init_tracing(false);
 
     let host = DEFAULT_HOST;
-    let port = DEFAULT_PORT;
+    let port = config::port();
     let addr: SocketAddr = format!("{}:{}", host, port).parse()?;
 
     if let Some(pid) = existing_daemon_pid(addr)? {
@@ -313,7 +317,7 @@ async fn run_daemon() -> Result<()> {
     init_tracing(true);
 
     let host = DEFAULT_HOST;
-    let port = DEFAULT_PORT;
+    let port = config::port();
 
     let addr: SocketAddr = format!("{}:{}", host, port).parse()?;
 

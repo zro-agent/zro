@@ -6,7 +6,11 @@ pub const OPENAI_COMPATIBLE: &str = "openai-compatible";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderConfig {
+    /// Stable key chats refer to; made from the name when the provider is added.
     pub id: String,
+    /// What people see. Falls back to the id for providers written by hand.
+    #[serde(default)]
+    pub name: String,
     /// Defaults to `openai-compatible` so a hand-written provider block needs only a URL.
     #[serde(default = "default_kind")]
     pub kind: String,
@@ -23,6 +27,7 @@ impl Default for ProviderConfig {
     fn default() -> Self {
         Self {
             id: "default".to_string(),
+            name: "Default".to_string(),
             kind: default_kind(),
             base_url: "https://api.openai.com/v1".to_string(),
             api_key: String::new(),

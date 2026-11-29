@@ -25,8 +25,8 @@ flowchart LR
     D -->|none| SKIP[skip + log]
 ```
 
-- Self-contained in a single `src/extensions.rs` module.
-- Uses `tokio::process::Command` and `serde_json`. No `rmcp`, no plugin crates.
+- Self-contained in a single `src/backend/extensions.rs` module.
+- Uses `tokio::process::Command` and `serde_json`. No `rmcp`, no plugin crates (MCP lives in the bundled plugin, §7).
 - Scanned on startup and on `/reload`:
   - `~/.zrocore/extensions/*/` (user installs)
   - `./.zrocore/extensions/*/` (per project)
@@ -45,6 +45,7 @@ flowchart LR
 ## 2. Protocol — JSONL over stdin/stdout
 
 One JSON object per line, both directions. No length prefixes, no framing tricks.
+The host sends four message types: `init`, `event`, `tool` and `rpc`. Each gets exactly one reply line.
 
 ### 2.1 `init`
 
@@ -57,12 +58,18 @@ Host → plugin, once at startup:
 Plugin → host:
 
 ```json
-{"name":"my-plugin","tools":[{"name":"...","description":"...","parameters":{}}],"hooks":["before_tool_call"]}
+{"name":"my-plugin","tools":[{"name":"...","description":"...","parameters":{},"deferred":false}],"hooks":["before_tool_call"],"pages":[{"title":"My page","path":"index.html"}],"timeout":10}
 ```
 
-- `tools` may be empty. Each entry becomes one Rig `DynamicTool`.
-- `hooks` lists the events the plugin wants. Unknown names are ignored.
-- A plugin that never answers `init` within the timeout is dropped.
+- `tools` may be empty. Each entry becomes one Rig `DynamicTool`, unless it is
+  `"deferred": true` (see §2.4).
+- `pages` is optional: static pages served from the plugin's `web/` folder (see §2.5).
+- `hooks` lists the events the plugin wants: `before_tool_call`, `after_tool_result`,
+  `before_turn`, `after_turn`. Unknown names are ignored.
+- `timeout` is optional: the seconds a `tool` call or an `rpc` may take for this
+  plugin. Default `10`, clamped to `1..300`. It does not apply to `init` or events.
+- `init` itself gets `30` seconds, because a plugin may launch other programs while
+  starting. A plugin that never answers `init` within that time is dropped.
 - A plugin whose `init` fails or is malformed is dropped and logged.
 
 ### 2.2 `event`
@@ -92,9 +99,16 @@ Rules:
   result text) is meaningful. `block` there is treated as `allow`.
 - A `modify` payload is read as `{"args": ...}` before the call and
   `{"result": "..."}` after it. A bare payload is used as-is.
+- `before_turn` is asked before the model sees the user's message, with
+  `{"message": "..."}`. `block` ends the turn with the reason shown in the chat and
+  nothing saved; `modify` with `{"message": "..."}` changes what the model reads for
+  this turn only, while history keeps what the user typed.
+- `after_turn` is a notification once a turn finished cleanly and was saved, with
+  `{"message": "...", "reply": "..."}`. The reply is read and ignored; answer `allow`.
+  It runs after the reply has reached the page, so a slow plugin never delays it.
 - With several subscribers, plugins are asked in folder order. The first `block`
   wins and the remaining plugins are not asked.
-- A timeout or a malformed reply counts as `allow`. A safety guard must not
+- An event gets `10` seconds. A timeout or a malformed reply counts as `allow`. A safety guard must not
   freeze the harness, and a broken plugin must not block tools by accident.
 
 ### 2.3 `tool`
@@ -133,25 +147,104 @@ Rules:
 
 - `error` becomes a tool error the model can read and retry.
 - Result text is capped by the same budget as built-in tools (`50 KB`, `2000` lines).
-- At most one call is in flight per plugin at a time; a second call queues.
+- A call gets `10` seconds unless the plugin declared a `timeout` in `init` (§2.1).
+- At most one call is in flight per plugin at a time; a second concurrent call fails
+  with `plugin is busy` rather than queueing.
+
+### 2.4 Deferred tools
+
+A tool declared with `"deferred": true` (a field next to `name`, `description`,
+`parameters`) is **not shown to the model up front**. For plugins with many tools,
+such as an MCP bridge, this keeps the prompt small.
+
+- When at least one deferred tool exists, the core registers two small built-in tools
+  (none otherwise):
+  - `tool_search(query)` returns the deferred tools whose name or description contain
+    every word of `query` (case-insensitive, up to 10) as a JSON array of
+    `{name, description, parameters}`. An empty query lists them (up to 10). With no
+    match it returns a plain-text hint, not an array.
+  - `use_tool(name, args)` runs one deferred tool by exact `name` with an `args`
+    object. An unknown name is a tool error telling the model to use `tool_search`.
+- The call reaches the plugin as an ordinary `tool` message (§2.3), with the inner
+  name and `args`. The plugin must validate its own args: the host does not check
+  them against `parameters`.
+- Hooks see the inner call: for `use_tool`, `before_tool_call` and `after_tool_result`
+  carry the **inner** tool name and args, so a guard sees the real tool. `block`
+  stops it; `modify` of `args` changes the inner args. The chat transcript also
+  records the inner name and args.
+- A plugin tool replaces a built-in of the same name only when it is not deferred;
+  deferred tools are reachable only through `use_tool`.
+
+### 2.5 Pages
+
+`init` may declare `"pages": [{"title": "MCP", "path": "index.html"}]`.
+
+- Files are served read-only from the plugin folder's `web/` subfolder at
+  `/ext/<plugin-name>/<path>`. `<plugin-name>` is the `name` from `init`; if it has
+  characters other than letters, digits, `.`, `-`, `_`, the pages are not served and a
+  warning is logged.
+- A path resolves inside `web/` only: `..` and symlinks pointing out of it are refused.
+  Unknown files are `404`. Responses are `no-cache`, and the same same-origin guard as
+  the rest of the app applies.
+- `GET /api/extensions` lists each plugin's pages as `{title, path, url}`.
+- The chat sidebar lists every plugin page above the *new chat* button. Clicking one
+  shows it in place of the transcript, in an iframe on `/ext/<plugin>/<path>`; choosing
+  a chat or *new chat* returns to the transcript.
+- A page can talk to its plugin with `rpc` (§2.6).
+- **Security:** a plugin page runs in the app's own origin with the same access as the
+  app itself. It can call the whole API, including starting turns that run shell
+  commands, and every plugin's `rpc`. A plugin therefore needs the same trust as any
+  installed plugin: install only plugins you trust.
+
+### 2.6 `rpc`
+
+Host → plugin, when the plugin's **own web page** calls `POST /api/ext/<plugin-name>/rpc`
+with a JSON body. The body is passed on untouched as `payload`:
+
+```json
+{"type":"rpc","payload":{"action":"save","value":3}}
+```
+
+Plugin → host, exactly one of:
+
+```json
+{"result":{"saved":true}}
+{"error":"text"}
+```
+
+- `result` (any JSON value except `null`) is returned to the page as the response body,
+  HTTP `200`.
+- `error` is returned as HTTP `400` with the text as a plain-text body.
+- A reply with neither (for example `{"action":"allow"}`, or `{"result":null}`) means the
+  plugin does not support `rpc`: HTTP `400`, "the plugin does not answer rpc requests". A
+  plugin with no page, or that ignores unknown types, therefore needs no change.
+- An unknown plugin name is a `400`; a busy, dead or timed-out plugin is a `400` with the
+  reason. The time limit is the plugin's `timeout` (§2.1, default `10` seconds).
+- `rpc` is never sent by the model and never goes through hooks. The same same-origin
+  guard as the rest of the app applies.
+- It is how a page reads and writes plugin state, for example a config file in the
+  plugin folder. The plugin answers `rpc` one message at a time like every other message.
+- **Security:** pages and `rpc` share the plugin's trust level. Any page of the app's
+  origin can call any plugin's `rpc`, so a plugin must validate the payload it acts on.
 
 ## 3. Process management
 
 ```mermaid
 stateDiagram-v2
     [*] --> Spawned: folder matched
-    Spawned --> Ready: init answered
+    Spawned --> Ready: init answered (30s)
     Spawned --> Dead: init timeout / bad reply
-    Ready --> Busy: event or tool
-    Busy --> Ready: reply within 10s
-    Busy --> Ready: timeout (event=allow, tool=error)
+    Ready --> Busy: event, tool or rpc
+    Busy --> Ready: reply in time
+    Busy --> Ready: timeout (event=allow, tool or rpc=error)
     Ready --> Dead: child exited
     Dead --> Spawned: /reload
 ```
 
 - One process per plugin, kept alive for the whole session (not per call).
 - Every stdin write and stdout read is wrapped in
-  `tokio::time::timeout` — `10s` for the event and tool messages.
+  `tokio::time::timeout`: `30s` for `init`, `10s` for events, and for `tool` and
+  `rpc` messages `10s` or the plugin's own `timeout` from `init` (at most `300s`).
 - Child `stderr` is inherited by the host, so it lands in the daemon log with
   the plugin's own prefixing; it never reaches tool output.
 - `kill_on_drop`, so quitting the host reaps every child.
@@ -162,10 +255,11 @@ stateDiagram-v2
 
 ## 4. Rig integration (the only two touch points)
 
-1. **Tools.** Every tool from `init` becomes one Rig `DynamicTool` whose
+1. **Tools.** Every non-deferred tool from `init` becomes one Rig `DynamicTool` whose
    parameter schema is the one the plugin declared, registered with
    `AgentBuilder::dynamic_tool`. The handler calls the process and turns
-   `error` into a `ToolExecutionError`.
+   `error` into a `ToolExecutionError`. Deferred tools are not registered; only
+   `tool_search` and `use_tool` are (§2.4).
 2. **Hooks.** One `ExtensionHook` added with `AgentBuilder::add_hook`, so it sits
    on Rig's `HookStack`. It translates:
    - `on_dispatch` of an `EffectKind::ToolCall` → `before_tool_call`, replying
@@ -182,9 +276,10 @@ stateDiagram-v2
 | Situation | Behaviour |
 |---|---|
 | Missing `python3` / `bun` / `node` | Folder skipped, logged once |
-| `init` timeout | Plugin dropped, logged |
+| `init` timeout (30s) | Plugin dropped, logged |
 | Event timeout | Treated as `allow`, logged |
 | Tool timeout | Tool error to the model, logged |
+| `rpc` error or timeout | HTTP `400` to the page |
 | Child died | Tool error; restart on `/reload` |
 | Malformed JSON line | Line discarded, logged; connection kept |
 
@@ -203,9 +298,40 @@ is live.
 Their one job is to show the whole contract: read a line, match `type`, write a
 line. A plugin that needs more than that is doing something the core should own.
 
-## 7. Out of scope
+Real-world example: the bundled MCP plugin (§7) uses deferred tools, a page and `rpc`.
 
+## 7. Bundled plugin: MCP
+
+zrocore ships one plugin, an MCP client. MCP lives only here, in a second binary
+`zro-mcp` (`src/bin/zro-mcp/`, built by plain `cargo build`, installed beside
+`zrocore`); the core process contains no MCP code.
+
+- **Install.** At every startup, before plugins load, `backend/bundled.rs` installs it
+  into `~/.zrocore/extensions/mcp/`: it refreshes `web/index.html` (embedded from
+  `bundled/mcp/web/`) and points the `plugin` launcher symlink at `zro-mcp` beside the
+  running executable. It never touches `servers.json`. If `zro-mcp` is not beside
+  `zrocore`, it logs a warning and skips. A folder named `mcp` that has someone else's
+  plugin file (not our symlink) is never overwritten.
+- **No servers by default.** Servers are listed in `~/.zrocore/extensions/mcp/servers.json`,
+  `{"servers":[{"name":"...","command":"...","args":[],"env":{}}]}`, or edited on its page
+  (sidebar entry *MCP*, `/ext/mcp/index.html`), which saves through `rpc`
+  (`{"action":"status"}` and `{"action":"save","servers":[...]}`). A `name` is 1-40
+  lowercase letters, digits, `-` or `_`, and unique.
+- **Tools.** Each server is spawned over stdio as an MCP server. All its tools are
+  registered as **deferred** tools named `<server>.<tool>`, so the model finds them with
+  `tool_search` and runs them with `use_tool`. `init` declares `"timeout": 120`, so a
+  tool call may take up to 120 seconds.
+- **Reload.** The tool list is read at startup and on *Settings → Plugins → Reload*.
+  Saving servers from the page restarts them, but the model only sees changed tools
+  after a reload.
+- **Security.** An MCP server is an arbitrary program run with your permissions. None is
+  configured by default, and the page warns about it. Add only servers you trust.
+
+## 8. Out of scope
+
+- HTTP routes of a plugin's own (pages are static files; they call the app's API).
 - Binary protocols, streaming partial tool output.
+- Pushing data from a plugin to its page (the page asks with `rpc`; it is not a stream).
 - Plugin-to-plugin calls.
 - Sandboxing plugin code beyond the timeout and the workspace folder.
 - Any host code change needed to support a new plugin language (if you add one,

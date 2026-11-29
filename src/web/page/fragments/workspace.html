@@ -1,32 +1,20 @@
-<section class="section">
-  <h2>Workspace</h2>
-  <p>Tools may only touch this folder. Every chat shares it.</p>
+<section class="section" id="section-workspace">
+  <h2>Workspace folders</h2>
+  <p class="hint">Tools may only touch the folder of the chat they run in. New chats start in the default folder.</p>
 
-  <div class="row">
-    <input id="workspace-path" placeholder="/home/you/project" />
-    <button id="workspace-up" title="Parent folder">↑</button>
-    <button id="workspace-use">Use</button>
-  </div>
+  <ul id="workspace-saved" class="list" aria-label="Saved folders"></ul>
 
-  <ul id="workspace-entries" class="list"></ul>
+  <h3>Add a folder</h3>
+  <form id="workspace-open" class="row">
+    <button type="button" id="workspace-up" title="Parent folder">&uarr; Up</button>
+    <input id="workspace-path" aria-label="Folder path" placeholder="/home/you/project" />
+    <button>Go</button>
+  </form>
 
-  <div class="field">
-    Tools
-    <ul id="tool-list" class="list"></ul>
-  </div>
+  <ul id="workspace-entries" class="list" aria-label="Folder contents"></ul>
 
-  <div class="field">
-    Plugins
-    <p class="hint">
-      Folders in <code>~/.zrocore/extensions</code> and <code>.zrocore/extensions</code>,
-      holding <code>plugin.py</code>, <code>plugin.ts</code>, <code>plugin.js</code> or an
-      executable <code>plugin</code>. Reload restarts them and rebuilds every idle agent;
-      chats keep their history.
-    </p>
-    <div class="row">
-      <button id="reload-extensions">Reload plugins</button>
-      <span id="plugin-count" class="hint"></span>
-    </div>
-    <ul id="plugin-list" class="list"></ul>
+  <div class="actions">
+    <p class="status" role="status"></p>
+    <button id="workspace-add" class="primary" disabled>Add this folder</button>
   </div>
 </section>

@@ -1,5 +1,6 @@
 <section id="view-chat" class="view-chat">
   <aside class="rail">
+    <nav id="page-list" class="page-list" aria-label="Plugin pages" hidden></nav>
     <button id="new-chat">+ New chat</button>
     <nav id="chat-list" class="chat-list" aria-label="Chats"></nav>
     <button id="open-settings">Settings</button>
@@ -15,10 +16,11 @@
       <div id="turns"></div>
     </div>
 
-    <div class="composer">
+    <div id="composer-box" class="composer">
       <textarea id="composer" rows="1" placeholder="Ask, or describe a task…"></textarea>
       <div class="composer-actions">
-        <select id="model-select" aria-label="Model" title="Model"></select>
+        <span id="workspace-select"></span>
+        <span id="model-select"></span>
         <button id="stop-reply" hidden>Stop</button>
         <button id="send">Send</button>
       </div>

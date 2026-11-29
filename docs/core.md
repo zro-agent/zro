@@ -7,7 +7,7 @@ If a change needs edits on both sides of that door, change the contract here fir
 ## 1. Shape
 
 - Rust, using `rig-core` / `rig-agent`.
-- Minimal: no MCP (`rmcp`), no plugin framework, no extra abstractions.
+- Minimal: no MCP (`rmcp`), no plugin framework, no extra abstractions. MCP lives only in the bundled plugin binary `zro-mcp`, never in the `zrocore` process (see `extensions.md` §7).
 - Deletion and simplification are always allowed; additions need a reason.
 
 ### Module layout
@@ -23,9 +23,10 @@ src/
     mod.rs
     config.rs          provider + workspace + agent settings
     store.rs           sqlite sessions and messages
-    provider.rs        model construction (DynModel)
+    provider.rs        model construction (DynModel); several providers, one per chat
     workspace.rs       the one folder agents work in
-    chat.rs            ChatManager / ChatSession, history, cancel
+    chat.rs            ChatManager / ChatSession, history, cancel, start_turn
+    turn.rs            Turn: the event log a running reply is written to
     agent/
       mod.rs           MainAgent: AgentBuilder + AgentRunner
     tools/
@@ -63,13 +64,18 @@ flowchart TD
   Those rows never reach the chat view: `ChatManager::get_messages` drops them,
   and so does the session message count.
 - The app shows the question and the answer; the model sees the calls as well.
-- Streaming text reaches the UI as it arrives.
+- A turn runs on the server, not on a request. Starting one returns at once; its events
+  (`user`, `tool`, `delta`, `error`, `done`) go to an append-only `Turn` log that any
+  number of clients follow, from the start or from where they left off (`turn.rs`).
+  One turn per chat; a second start is refused (`409`).
+- Streaming text reaches the UI as it arrives, and a refresh or a second client picks
+  the running turn up instead of losing it.
 - A run can be cancelled mid-flight; cancelling drops the stream.
 - `max_turns` caps tool-calling loops (currently 64).
 
 ## 3. Built-in tools
 
-Exactly four, all bound to one workspace folder:
+Exactly four, all bound to the chat's workspace folder (each chat has its own):
 
 | Tool | Job |
 |---|---|
@@ -113,11 +119,13 @@ flowchart LR
 ```
 
 1. **A tool slot.** Each plugin tool becomes a `DynamicTool` registered on
-   `AgentBuilder` alongside the built-in four. Built-ins cannot be shadowed:
-   plugin tools are appended after them. `ToolSet::tools()` concatenates the two
-   sources, so `agent/mod.rs` still only asks for `tools()`.
+   `AgentBuilder`. Plugin tools work with or without a workspace folder, and a plugin
+   tool named like a built-in (`read`, `write`, `edit`, `bash`) replaces it, so any
+   built-in can be swapped for a safer or smarter one. `agent::tools()` is the one
+   place the two sources are merged.
 2. **A hook slot.** Exactly one `ExtensionHook` is installed with
-   `AgentBuilder::add_hook`, and only when a plugin subscribed to something.
+   `AgentBuilder::add_hook`, and only when a plugin subscribed to a tool hook.
+   Turn hooks (`before_turn`, `after_turn`) are called by `ChatManager` around the run.
    `agent/mod.rs` sees `HookEvent` in and `HookDecision` out; it never sees a
    process.
 3. **A lifecycle.** Folders are scanned at startup and on reload.

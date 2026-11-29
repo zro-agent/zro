@@ -1,8 +1,10 @@
 pub mod agent;
+pub mod bundled;
 pub mod chat;
 pub mod config;
 pub mod extensions;
 pub mod provider;
 pub mod store;
 pub mod tools;
+pub mod turn;
 pub mod workspace;

@@ -23,29 +23,15 @@ pub struct ToolSpec {
     build: fn(Workspace) -> DynamicTool,
 }
 
-/// The tools an agent may call, bound to one workspace directory.
-///
-/// Every tool source (built-in now, extensions later) produces one of these; the agent
-/// only asks the set for specs and tools, so a new source needs no change in `agent.rs`.
+/// The built-in tools, bound to one workspace directory.
 pub struct ToolSet {
     workspace: Workspace,
-    /// Plugin tools ride along with the built-in four.
-    extensions: crate::backend::extensions::Extensions,
 }
 
 impl ToolSet {
-    /// Built-in tools only, for callers with no plugins (tests, tool listing).
     pub fn new(workspace: &Workspace) -> Self {
-        Self::new_with(workspace, &crate::backend::extensions::Extensions::none())
-    }
-
-    pub fn new_with(
-        workspace: &Workspace,
-        extensions: &crate::backend::extensions::Extensions,
-    ) -> Self {
         Self {
             workspace: workspace.clone(),
-            extensions: extensions.clone(),
         }
     }
 
@@ -74,15 +60,11 @@ impl ToolSet {
         ]
     }
 
-    /// The built-in four, then any tool a plugin declared.
     pub fn tools(&self) -> Vec<DynamicTool> {
-        let mut tools: Vec<DynamicTool> = self
-            .specs()
+        self.specs()
             .into_iter()
             .map(|spec| (spec.build)(self.workspace.clone()))
-            .collect();
-        tools.extend(self.extensions.tools());
-        tools
+            .collect()
     }
 }
 

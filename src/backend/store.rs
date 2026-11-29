@@ -9,6 +9,8 @@ pub struct StoredSession {
     pub id: String,
     pub title: String,
     pub model: String,
+    /// Id of the provider the chat last used; empty means the default.
+    pub provider: String,
     pub workspace: Option<String>,
 }
 
@@ -43,6 +45,15 @@ impl Store {
                  value TEXT NOT NULL
              );",
         )?;
+        // Added after the first release: older databases get the column once.
+        let has_provider: bool = connection.query_row(
+            "SELECT COUNT(*) > 0 FROM pragma_table_info('sessions') WHERE name = 'provider'",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_provider {
+            connection.execute("ALTER TABLE sessions ADD COLUMN provider TEXT NOT NULL DEFAULT ''", [])?;
+        }
         let store = Self {
             connection: Mutex::new(connection),
         };
@@ -58,14 +69,15 @@ impl Store {
     pub fn list_sessions(&self) -> Result<Vec<StoredSession>> {
         let connection = self.lock();
         let mut statement = connection.prepare(
-            "SELECT id, title, model, workspace FROM sessions ORDER BY lower(title), created_at",
+            "SELECT id, title, model, provider, workspace FROM sessions ORDER BY lower(title), created_at",
         )?;
         let rows = statement.query_map([], |row| {
             Ok(StoredSession {
                 id: row.get(0)?,
                 title: row.get(1)?,
                 model: row.get(2)?,
-                workspace: row.get(3)?,
+                provider: row.get(3)?,
+                workspace: row.get(4)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -83,16 +95,16 @@ impl Store {
 
     pub fn insert_session(&self, session: &StoredSession) -> Result<()> {
         self.lock().execute(
-            "INSERT INTO sessions (id, title, model, workspace) VALUES (?1, ?2, ?3, ?4)",
-            params![session.id, session.title, session.model, session.workspace],
+            "INSERT INTO sessions (id, title, model, provider, workspace) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![session.id, session.title, session.model, session.provider, session.workspace],
         )?;
         Ok(())
     }
 
-    pub fn update_session(&self, id: &str, title: &str, workspace: Option<&str>) -> Result<()> {
+    pub fn update_session(&self, session: &StoredSession) -> Result<()> {
         self.lock().execute(
-            "UPDATE sessions SET title = ?2, workspace = ?3 WHERE id = ?1",
-            params![id, title, workspace],
+            "UPDATE sessions SET title = ?2, model = ?3, provider = ?4, workspace = ?5 WHERE id = ?1",
+            params![session.id, session.title, session.model, session.provider, session.workspace],
         )?;
         Ok(())
     }
@@ -203,6 +215,7 @@ impl Store {
                 id: stored.id.clone(),
                 title: stored.title,
                 model: stored.model,
+                provider: String::new(),
                 workspace: stored.workspace,
             };
             self.insert_session(&session)?;
@@ -284,6 +297,7 @@ mod tests {
             id: "s1".into(),
             title: "Chat".into(),
             model: "m".into(),
+            provider: String::new(),
             workspace: None,
         };
         store.insert_session(&session).unwrap();
@@ -299,7 +313,12 @@ mod tests {
             ["one", "1", "two", "2"]
         );
 
-        store.update_session("s1", "Renamed", None).unwrap();
+        store
+            .update_session(&super::StoredSession {
+                title: "Renamed".into(),
+                ..session
+            })
+            .unwrap();
         assert_eq!(store.list_sessions().unwrap()[0].title, "Renamed");
 
         store.delete_session("s1").unwrap();
