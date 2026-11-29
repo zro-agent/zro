@@ -367,9 +367,7 @@ impl ChatManager {
         // Load from the database on first use; the provider config is refreshed on the next turn.
         let stored = self
             .store
-            .list_sessions()?
-            .into_iter()
-            .find(|session| session.id == id)
+            .get_session(id)?
             .ok_or_else(|| anyhow!("Session not found"))?;
         let messages = self.store.messages(id)?;
         // Keeps only the id until the next turn fills in the rest from the settings.
@@ -569,16 +567,7 @@ impl ChatManager {
                 cached.get(&stored.id).cloned().unwrap_or(SessionSummary {
                     model: stored.model,
                     provider: stored.provider,
-                    message_count: self
-                        .store
-                        .messages(&stored.id)
-                        .map(|messages| {
-                            messages
-                                .iter()
-                                .filter(|message| message.role != TOOL_ROLE)
-                                .count()
-                        })
-                        .unwrap_or(0),
+                    message_count: self.store.message_count(&stored.id).unwrap_or(0),
                     id: stored.id,
                     title: stored.title,
                     workspace: stored.workspace,

@@ -83,6 +83,36 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    pub fn get_session(&self, id: &str) -> Result<Option<StoredSession>> {
+        let connection = self.lock();
+        let found = connection
+            .query_row(
+                "SELECT id, title, model, provider, workspace FROM sessions WHERE id = ?1",
+                params![id],
+                |row| {
+                    Ok(StoredSession {
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        model: row.get(2)?,
+                        provider: row.get(3)?,
+                        workspace: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(found)
+    }
+
+    /// Messages the chat shows: everything except the recorded tool calls.
+    pub fn message_count(&self, session_id: &str) -> Result<usize> {
+        let count: i64 = self.lock().query_row(
+            "SELECT COUNT(*) FROM messages WHERE session_id = ?1 AND role != ?2",
+            params![session_id, crate::backend::chat::TOOL_ROLE],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
+    }
+
     pub fn session_exists(&self, id: &str) -> Result<bool> {
         let connection = self.lock();
         let count: i64 = connection.query_row(
