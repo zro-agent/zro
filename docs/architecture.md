@@ -261,8 +261,10 @@ flowchart TD
 | `/api/chat` | POST | `chat_handler` | starts a turn (`provider`, `model` per request), `202` or `409` |
 | `/api/chat/stream` | GET | `chat_stream_handler` | follows the running turn, SSE; `204` if none |
 | `/api/chat/cancel` | POST | `chat_cancel_handler` | cancel flag |
-| `/api/providers` | GET | providers, keys masked | `AppConfig.providers` |
-| `/api/providers/:id` | PUT · DELETE | add or change · remove (the last stays) | `AppConfig.providers` |
+| `/api/providers` | GET · POST | providers, keys masked, with `auth` and (sign-in kinds) `signed_in` / add one, optional `kind` | `AppConfig.providers` |
+| `/api/providers/:id` | PUT · DELETE | change (the kind never does) · remove (the last stays; a sign-in goes with it) | `AppConfig.providers` |
+| `/api/provider-kinds` | GET | every kind: `[{id, label, auth, base_url, base_url_required, base_url_default, can_list_models, hint}]` | `provider::KINDS` |
+| `/api/providers/:id/login` | POST · GET · DELETE | start a device-code sign-in (`{state: pending, verification_uri, user_code}`) / its state (`signed_out`, `pending`, `signed_in`, `failed` + `error`) / cancel and delete the stored sign-in; `400` unless the kind is `oauth` | `auth::LOGINS`, `~/.zrocore/auth/` |
 | `/api/providers/:id/default` | POST | new chats start on this one | first in the list |
 | `/api/config` | GET · POST | the model new chats start with | `AppConfig.model` |
 | `/api/agent` | GET · PUT | agent settings | `AppConfig.main_agent` |
@@ -276,6 +278,18 @@ flowchart TD
 | `/api/extensions` | POST | `reload_extensions` | reload plugins, rebuild idle agents |
 | `/api/ext/:plugin/rpc` | POST | `plugin_rpc` | a plugin page's request, sent to that plugin as an `rpc` message; `200` with its `result`, `400` with its `error`; same guard |
 | `/api/models` | GET · POST | models of a saved provider (`?provider=`) / of unsaved form values | provider |
+
+**Provider kinds.** `provider::KINDS` is the registry: each kind names a rig-core vendor
+and says how it authenticates (`api_key`, `none` for local Ollama / llama.cpp, `oauth`),
+whether its base URL is fixed, optional (the vendor's default) or required (Azure, a custom
+OpenAI-compatible server), and whether it can list models; `ProviderConfig::model()` and
+`list_models()` dispatch through it. `openai-compatible` (the default kind, so old configs
+load unchanged) speaks Chat Completions; the other kinds use the route rig-core picks. A
+kind that cannot be built returns a model that fails each turn with the reason. The
+`chatgpt` and `copilot` kinds store no key: `backend/auth.rs` runs rig-core's device-code
+sign-in in a background task, keeps the tokens in `~/.zrocore/auth/<provider id>/` (files
+0600, rig's `FileTokenStore`), and wraps the HTTP client so each request carries the current
+token, refreshed when expired. A turn on a signed-out provider fails asking for a sign-in.
 
 The page is `index.html`, three scripts, one stylesheet, and HTML fragments fetched
 per view. No bundler, no build step. Release builds embed these files in the binary

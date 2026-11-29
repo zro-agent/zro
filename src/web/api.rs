@@ -1,5 +1,7 @@
 use super::AppState;
+use crate::backend::auth::{self, LOGINS, LoginStatus};
 use crate::backend::config::AppConfig;
+use crate::backend::provider::{self, Auth};
 use crate::backend::workspace::Workspace;
 use crate::backend::{
     agent::{AgentSettings, validate_agent_settings},
@@ -16,7 +18,6 @@ use axum::{
     },
 };
 use futures::StreamExt;
-use rig_core::providers::openai::OpenAIConfig;
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -277,17 +278,8 @@ async fn fetch_models(
     if let Some(url) = provider_url.filter(|url| !url.is_empty()) {
         provider.base_url = url;
     }
-    if provider.api_key.is_empty() {
-        return failed("API key not configured".to_string());
-    }
-    let client = OpenAIConfig::new(provider.api_key)
-        .with_base_url(provider.base_url)
-        .client();
-    match client.list_models().await {
-        Ok(list) => Json(ModelListResponse {
-            models: list.data.iter().map(|model| model.id.clone()).collect(),
-            error: None,
-        }),
+    match provider.list_models().await {
+        Ok(models) => Json(ModelListResponse { models, error: None }),
         Err(error) => failed(error.to_string()),
     }
 }
@@ -584,6 +576,11 @@ pub(super) struct ProviderView {
     /// What to show; the id for a provider that was written by hand.
     name: String,
     kind: String,
+    /// How the kind signs in: `api_key`, `none` or `oauth` (`unknown` for a kind this build lacks).
+    auth: &'static str,
+    /// Whether a sign-in is stored; only for `oauth` kinds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    signed_in: Option<bool>,
     base_url: String,
     /// Masked: the key is stored in plain text, so a page never gets to read it back.
     api_key: String,
@@ -600,6 +597,12 @@ fn providers_of(config: &AppConfig) -> Json<Vec<ProviderView>> {
             .iter()
             .enumerate()
             .map(|(at, provider)| ProviderView {
+                auth: provider.kind().map_or("unknown", |kind| kind.auth.as_str()),
+                signed_in: provider
+                    .kind()
+                    .ok()
+                    .filter(|kind| kind.auth == Auth::OAuth)
+                    .map(|kind| auth::is_signed_in(&provider.id, kind.vendor)),
                 id: provider.id.clone(),
                 name: if provider.name.is_empty() { provider.id.clone() } else { provider.name.clone() },
                 kind: provider.kind.clone(),
@@ -619,6 +622,10 @@ pub(super) async fn get_providers(State(state): State<AppState>) -> Json<Vec<Pro
 #[derive(Deserialize)]
 pub(super) struct ProviderBody {
     name: String,
+    /// Only a new provider takes a kind (default `openai-compatible`); it never changes.
+    kind: Option<String>,
+    /// Optional for a kind with its own address.
+    #[serde(default)]
     base_url: String,
     /// Missing or empty keeps the saved key.
     api_key: Option<String>,
@@ -631,7 +638,12 @@ pub(super) async fn add_provider(
 ) -> Result<Json<Vec<ProviderView>>, (StatusCode, String)> {
     let mut config = state.config.write().await;
     config
-        .add_provider(&body.name, &body.base_url, body.api_key.as_deref())
+        .add_provider(
+            body.kind.as_deref().unwrap_or(provider::OPENAI_COMPATIBLE),
+            &body.name,
+            &body.base_url,
+            body.api_key.as_deref(),
+        )
         .map_err(bad_request)?;
     save_providers(&state, &config)
 }
@@ -653,7 +665,15 @@ pub(super) async fn delete_provider(
     UrlPath(id): UrlPath<String>,
 ) -> Result<Json<Vec<ProviderView>>, (StatusCode, String)> {
     let mut config = state.config.write().await;
+    let removed = config.provider_named(Some(&id)).map_err(bad_request)?.clone();
     config.remove_provider(&id).map_err(bad_request)?;
+    // A removed provider takes its sign-in with it.
+    LOGINS.cancel(&id);
+    if let Ok(kind) = removed.kind()
+        && kind.auth == Auth::OAuth
+    {
+        auth::sign_out(&id, kind.vendor).await.map_err(internal)?;
+    }
     save_providers(&state, &config)
 }
 
@@ -702,4 +722,52 @@ pub(super) async fn put_shown_models(
     let mut config = state.config.write().await;
     config.set_shown_models(&id, body.models).map_err(bad_request)?;
     save_providers(&state, &config)
+}
+
+/// The kinds of provider the settings page can offer.
+pub(super) async fn get_provider_kinds() -> Json<Vec<provider::KindView>> {
+    Json(provider::KINDS.iter().map(provider::Kind::view).collect())
+}
+
+/// The provider's sign-in kind, or why it has none.
+async fn oauth_provider(
+    state: &AppState,
+    id: &str,
+) -> Result<&'static provider::Kind, (StatusCode, String)> {
+    let config = state.config.read().await;
+    let kind = config.provider_named(Some(id)).map_err(bad_request)?.kind().map_err(bad_request)?;
+    if kind.auth == Auth::OAuth {
+        Ok(kind)
+    } else {
+        Err((StatusCode::BAD_REQUEST, format!("{} has no sign-in", kind.label)))
+    }
+}
+
+/// Starts signing in (cancelling one under way) and answers with the code to enter as soon
+/// as the provider has issued it; the sign-in carries on in the background.
+pub(super) async fn start_login(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<LoginStatus>, (StatusCode, String)> {
+    let kind = oauth_provider(&state, &id).await?;
+    Ok(Json(LOGINS.sign_in(&id, kind.vendor).await))
+}
+
+pub(super) async fn get_login(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<LoginStatus>, (StatusCode, String)> {
+    let kind = oauth_provider(&state, &id).await?;
+    Ok(Json(LOGINS.report(&id, kind.vendor)))
+}
+
+/// Cancels a sign-in under way and deletes the stored one.
+pub(super) async fn logout(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<LoginStatus>, (StatusCode, String)> {
+    let kind = oauth_provider(&state, &id).await?;
+    LOGINS.cancel(&id);
+    auth::sign_out(&id, kind.vendor).await.map_err(internal)?;
+    Ok(Json(LOGINS.report(&id, kind.vendor)))
 }

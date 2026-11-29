@@ -22,10 +22,17 @@ const zroApi = (() => {
     // {model}: the model new chats start with.
     config: () => request("/api/config"),
     saveConfig: (body) => request("/api/config", { method: "POST", body: JSON.stringify(body) }),
-    // Providers: [{id, name, kind, base_url, api_key (masked), default}]. Each call returns the new
-    // list. `name` is what people see; `id` is made from it by the server when added and never changes.
+    // Providers: [{id, name, kind, auth, signed_in?, base_url, api_key (masked), default, shown_models}].
+    // `auth` is "api_key" | "none" | "oauth"; `signed_in` (bool) is only there for "oauth" kinds. Each call
+    // returns the new list. `name` is what people see; `id` is made from it by the server when added and
+    // never changes.
     providers: () => request("/api/providers"),
-    // body: {name, base_url, api_key?}; a missing or empty api_key keeps the saved one.
+    // The kinds a provider can be: [{id, label, auth, base_url ("fixed"|"optional"|"required"),
+    // base_url_required, base_url_default, can_list_models, hint}].
+    providerKinds: () => request("/api/provider-kinds"),
+    // body: {name, kind?, base_url?, api_key?}. `kind` is an id from providerKinds (default
+    // "openai-compatible") and only counts when adding: a provider's kind never changes. `base_url` may be
+    // left out for a kind with its own address. A missing or empty api_key keeps the saved one.
     addProvider: (body) => request("/api/providers", { method: "POST", body: JSON.stringify(body) }),
     saveProvider: (id, body) =>
       request(`/api/providers/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body) }),
@@ -33,6 +40,13 @@ const zroApi = (() => {
     // Providers carry it as `shown_models`.
     setShownModels: (id, models) =>
       request(`/api/providers/${encodeURIComponent(id)}/shown-models`, { method: "PUT", body: JSON.stringify({ models }) }),
+    // Subscription ("oauth") providers sign in with a device code, in the background. loginProvider starts
+    // (or restarts) it and returns {state: "pending", verification_uri, user_code} once the code is known;
+    // poll loginStatus until state is "signed_in" or "failed" ({error}); "signed_out" when nobody is.
+    // logoutProvider cancels a sign-in under way and deletes the stored one.
+    loginProvider: (id) => request(`/api/providers/${encodeURIComponent(id)}/login`, { method: "POST" }),
+    loginStatus: (id) => request(`/api/providers/${encodeURIComponent(id)}/login`),
+    logoutProvider: (id) => request(`/api/providers/${encodeURIComponent(id)}/login`, { method: "DELETE" }),
     removeProvider: (id) => request(`/api/providers/${encodeURIComponent(id)}`, { method: "DELETE" }),
     makeDefaultProvider: (id) =>
       request(`/api/providers/${encodeURIComponent(id)}/default`, { method: "POST" }),

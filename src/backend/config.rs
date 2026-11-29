@@ -1,5 +1,5 @@
 use crate::backend::agent::AgentSettings;
-use crate::backend::provider::ProviderConfig;
+use crate::backend::provider::{Auth, BaseUrl, Kind, ProviderConfig};
 use crate::backend::store::Store;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -61,10 +61,12 @@ impl AppConfig {
         }
     }
 
-    /// Adds a provider and returns its id, made from the name and kept unique.
-    pub fn add_provider(&mut self, name: &str, base_url: &str, api_key: Option<&str>) -> Result<String> {
+    /// Adds a provider of `kind` and returns its id, made from the name and kept unique.
+    pub fn add_provider(&mut self, kind: &str, name: &str, base_url: &str, api_key: Option<&str>) -> Result<String> {
+        let kind = crate::backend::provider::kind(kind)
+            .ok_or_else(|| anyhow::anyhow!("unknown provider kind `{kind}`"))?;
         let name = clean_name(name)?;
-        let base_url = clean_url(base_url)?;
+        let (base_url, api_key) = clean_endpoint(kind, base_url, api_key)?;
         let slug: String = name
             .to_lowercase()
             .split(|c: char| !c.is_ascii_alphanumeric())
@@ -80,26 +82,27 @@ impl AppConfig {
         self.providers.push(ProviderConfig {
             id: id.clone(),
             name,
+            kind: kind.id.to_string(),
             base_url,
-            api_key: api_key.unwrap_or_default().to_string(),
+            api_key: api_key.unwrap_or_default(),
             ..ProviderConfig::default()
         });
         Ok(id)
     }
 
-    /// Changes a provider. A missing or empty key keeps the saved one, so a form that
-    /// never shows the key can still save the rest.
+    /// Changes a provider; its kind stays. A missing or empty key keeps the saved one, so a
+    /// form that never shows the key can still save the rest.
     pub fn update_provider(&mut self, id: &str, name: &str, base_url: &str, api_key: Option<&str>) -> Result<()> {
-        let (name, base_url) = (clean_name(name)?, clean_url(base_url)?);
         let provider = self
             .providers
             .iter_mut()
             .find(|provider| provider.id == id)
             .ok_or_else(|| anyhow::anyhow!("Unknown provider: {id}"))?;
+        let (name, (base_url, api_key)) = (clean_name(name)?, clean_endpoint(provider.kind()?, base_url, api_key)?);
         provider.name = name;
         provider.base_url = base_url;
         if let Some(key) = api_key.filter(|key| !key.is_empty()) {
-            provider.api_key = key.to_string();
+            provider.api_key = key;
         }
         Ok(())
     }
@@ -243,6 +246,19 @@ fn clean_name(name: &str) -> Result<String> {
     Ok(name.to_string())
 }
 
+/// The address and key to save for a provider of `kind`: an address only where the kind
+/// takes one, a key only where the kind takes one.
+fn clean_endpoint(kind: &Kind, base_url: &str, api_key: Option<&str>) -> Result<(String, Option<String>)> {
+    let base_url = match (kind.base_url, base_url.trim()) {
+        (BaseUrl::Fixed, _) | (BaseUrl::Optional, "") => String::new(),
+        (BaseUrl::Required, "") => anyhow::bail!("{} needs a base URL", kind.label),
+        _ => clean_url(base_url)?,
+    };
+    let key = api_key.map(str::trim).filter(|key| !key.is_empty());
+    anyhow::ensure!(key.is_none() || kind.auth == Auth::ApiKey, "{} takes no API key", kind.label);
+    Ok((base_url, key.map(str::to_string)))
+}
+
 fn clean_url(url: &str) -> Result<String> {
     let url = url.trim().trim_end_matches('/');
     anyhow::ensure!(
@@ -347,10 +363,10 @@ mod tests {
     #[test]
     fn providers_are_added_changed_defaulted_and_never_emptied() {
         let mut config = AppConfig::default();
-        let local = config.add_provider("My Local LLM", "http://localhost:8080/v1/", Some("k1")).unwrap();
+        let local = config.add_provider("openai-compatible", "My Local LLM", "http://localhost:8080/v1/", Some("k1")).unwrap();
         assert_eq!(local, "my-local-llm");
-        assert_eq!(config.add_provider("My Local LLM", "http://x", None).unwrap(), "my-local-llm-2");
-        assert_eq!(config.add_provider("!!!", "http://x", None).unwrap(), "provider");
+        assert_eq!(config.add_provider("openai-compatible", "My Local LLM", "http://x", None).unwrap(), "my-local-llm-2");
+        assert_eq!(config.add_provider("openai-compatible", "!!!", "http://x", None).unwrap(), "provider");
         assert_eq!(config.provider_named(Some(&local)).unwrap().base_url, "http://localhost:8080/v1");
 
         // No key sent: the saved one stays.
@@ -358,8 +374,8 @@ mod tests {
         let saved = config.provider_named(Some(&local)).unwrap();
         assert_eq!((saved.name.as_str(), saved.api_key.as_str()), ("Local", "k1"));
 
-        assert!(config.add_provider("  ", "http://x", None).is_err());
-        assert!(config.add_provider("x", "ftp://x", None).is_err());
+        assert!(config.add_provider("openai-compatible", "  ", "http://x", None).is_err());
+        assert!(config.add_provider("openai-compatible", "x", "ftp://x", None).is_err());
         assert!(config.update_provider("nope", "x", "http://x", None).is_err());
 
         config.make_default_provider(&local).unwrap();
@@ -372,6 +388,27 @@ mod tests {
             config.remove_provider(id).unwrap();
         }
         assert!(config.remove_provider(&rest[rest.len() - 1]).is_err(), "the last one stays");
+    }
+
+    #[test]
+    fn a_provider_is_checked_against_its_kind() {
+        let mut config = AppConfig::default();
+        // An address is optional where the kind has one, and dropped where it is fixed.
+        let groq = config.add_provider("groq", "Groq", "", Some("k")).unwrap();
+        assert_eq!(config.provider_named(Some(&groq)).unwrap().base_url, "");
+        let copilot = config.add_provider("copilot", "Copilot", "http://ignored", None).unwrap();
+        assert_eq!(config.provider_named(Some(&copilot)).unwrap().base_url, "");
+        // Required where there is no default; no key where the kind takes none.
+        assert!(config.add_provider("azure", "Az", "", None).is_err());
+        assert!(config.add_provider("openai-compatible", "x", "", None).is_err());
+        assert!(config.add_provider("ollama", "x", "", Some("k")).is_err());
+        assert!(config.add_provider("chatgpt", "x", "", Some("k")).is_err());
+        assert!(config.add_provider("ollama", "Local", "", None).is_ok());
+        assert!(config.add_provider("no-such", "x", "", None).is_err());
+        // The kind never changes; a key for a kind without one is still refused.
+        config.update_provider(&groq, "Groq 2", "", None).unwrap();
+        assert_eq!(config.provider_named(Some(&groq)).unwrap().kind, "groq");
+        assert!(config.update_provider(&copilot, "C", "", Some("k")).is_err());
     }
 
     #[test]

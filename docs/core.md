@@ -23,7 +23,8 @@ src/
     mod.rs
     config.rs          provider + workspace + agent settings
     store.rs           sqlite sessions and messages
-    provider.rs        model construction (DynModel); several providers, one per chat
+    provider.rs        provider kinds registry (rig-core vendors) and model construction (DynModel)
+    auth.rs            ChatGPT / Copilot device-code sign-in, token store, per-request credentials
     workspace.rs       the one folder agents work in
     chat.rs            ChatManager / ChatSession, history, cancel, start_turn
     turn.rs            Turn: the event log a running reply is written to

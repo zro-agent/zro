@@ -40,6 +40,11 @@ pub fn create_router(state: AppState) -> Router {
             "/api/providers/:id",
             put(api::put_provider).delete(api::delete_provider),
         )
+        .route("/api/provider-kinds", get(api::get_provider_kinds))
+        .route(
+            "/api/providers/:id/login",
+            get(api::get_login).post(api::start_login).delete(api::logout),
+        )
         .route("/api/providers/:id/default", post(api::default_provider))
         .route("/api/providers/:id/shown-models", put(api::put_shown_models))
         .route("/api/config", get(api::get_config))
@@ -314,6 +319,70 @@ mod tests {
     }
 
     /// A plugin serves files from its own `web/` folder and nothing outside it.
+    /// The kinds the settings page offers, and a provider checked against its kind.
+    #[tokio::test]
+    async fn provider_kinds_are_listed_and_enforced() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = test_app(dir.path());
+
+        let (status, kinds) = call(&app, "GET", "/api/provider-kinds", json!(null)).await;
+        assert_eq!(status, 200);
+        let kind = |id: &str| kinds.as_array().unwrap().iter().find(|k| k["id"] == id).unwrap().clone();
+        assert_eq!(kind("openai-compatible")["base_url_required"], true);
+        assert_eq!(kind("groq")["auth"], "api_key");
+        assert_eq!(kind("groq")["base_url_default"], "https://api.groq.com/openai/v1");
+        assert_eq!(kind("ollama")["auth"], "none");
+        assert_eq!(kind("copilot")["auth"], "oauth");
+        assert_eq!(kind("copilot")["can_list_models"], false);
+
+        let add = |body: serde_json::Value| call(&app, "POST", "/api/providers", body);
+        let (status, list) = add(json!({"name": "Fast", "kind": "groq", "api_key": "gsk-1234567890"})).await;
+        assert_eq!(status, 200, "a kind with a default address needs none");
+        assert_eq!((list[1]["kind"].clone(), list[1]["auth"].clone()), (json!("groq"), json!("api_key")));
+        assert!(list[1].get("signed_in").is_none(), "only sign-in kinds say whether they are signed in");
+        assert_eq!(add(json!({"name": "A", "kind": "azure"})).await.0, 400, "azure needs its endpoint");
+        assert_eq!(add(json!({"name": "B", "kind": "ollama", "api_key": "k"})).await.0, 400, "no key for a local server");
+        assert_eq!(add(json!({"name": "C", "kind": "nope"})).await.0, 400);
+        assert_eq!(add(json!({"name": "D", "base_url": "http://x/v1"})).await.0, 200, "the kind defaults");
+
+        // The kind cannot change on edit, even if one is sent.
+        let (_, list) = call(&app, "PUT", "/api/providers/fast", json!({"name": "Fast 2", "kind": "ollama"})).await;
+        assert_eq!((list[1]["kind"].clone(), list[1]["name"].clone()), (json!("groq"), json!("Fast 2")));
+
+        // Kinds without a model endpoint answer with a message, not a failure.
+        let (_, copilot) = add(json!({"name": "Zro Test Copilot", "kind": "copilot"})).await;
+        let copilot = copilot.as_array().unwrap().iter().find(|p| p["kind"] == "copilot").unwrap().clone();
+        assert_eq!((copilot["auth"].clone(), copilot["signed_in"].clone()), (json!("oauth"), json!(false)));
+        let (status, models) = call(&app, "GET", &format!("/api/models?provider={}", copilot["id"].as_str().unwrap()), json!(null)).await;
+        assert_eq!(status, 200);
+        assert_eq!(models, json!({"models": [], "error": "copilot cannot list models; type the model name"}));
+        let (_, models) = call(&app, "POST", "/api/models", json!({"provider": copilot["id"]})).await;
+        assert_eq!(models["error"], "copilot cannot list models; type the model name");
+    }
+
+    /// Sign-in routes exist only for sign-in providers; with nobody signed in they say so
+    /// and touch nothing.
+    #[tokio::test]
+    async fn sign_in_routes_belong_to_subscription_providers() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = test_app(dir.path());
+        call(&app, "POST", "/api/providers", json!({"name": "Zro Test ChatGPT", "kind": "chatgpt"})).await;
+        let id = "zro-test-chatgpt";
+        let login = format!("/api/providers/{id}/login");
+
+        let (status, state) = call(&app, "GET", &login, json!(null)).await;
+        assert_eq!((status, state), (StatusCode::OK, json!({"state": "signed_out"})));
+        let (status, state) = call(&app, "DELETE", &login, json!(null)).await;
+        assert_eq!((status, state), (StatusCode::OK, json!({"state": "signed_out"})));
+
+        // An API-key provider has nothing to sign in to; an unknown one is unknown.
+        for path in ["/api/providers/default/login", "/api/providers/nope/login"] {
+            for method in ["GET", "POST", "DELETE"] {
+                assert_eq!(call(&app, method, path, json!(null)).await.0, 400, "{method} {path}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn plugin_pages_are_served_from_web_and_nothing_else() {
         use crate::backend::extensions::Extension;
