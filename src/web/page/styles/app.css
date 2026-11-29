@@ -809,6 +809,28 @@ input.dd-trigger + .dd-caret {
   color: var(--signal);
 }
 
+/* Models tab: one checklist per provider. */
+.model-checks label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+.model-checks label:hover {
+  background: var(--bg-input);
+}
+
+.model-provider .row,
+.model-provider .actions {
+  flex-wrap: wrap;
+}
+
+.model-provider .row > input {
+  min-width: 12em;
+}
+
 /* Inline forms in the providers tab: a quiet box under the list. */
 .subform {
   display: flex;

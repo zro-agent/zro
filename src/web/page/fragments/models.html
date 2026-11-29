@@ -1,0 +1,23 @@
+<section class="section" id="section-models">
+  <h2>Models</h2>
+  <p class="hint">Choose which models the chat's model picker offers for each provider. A chat keeps its own model even when it is hidden here.</p>
+  <div id="model-providers" class="stack"></div>
+  <p class="status" role="status"></p>
+  <template id="model-provider-template">
+    <form class="subform model-provider" autocomplete="off">
+      <h3 data-name></h3>
+      <div class="row">
+        <input type="search" data-filter aria-label="Filter models" placeholder="Filter models" />
+        <button type="button" data-all>Select all</button>
+        <button type="button" data-none>Deselect all</button>
+      </div>
+      <ul class="list model-checks" data-list aria-label="Models"></ul>
+      <div class="actions">
+        <span class="hint" data-count></span>
+        <p class="status" role="status"></p>
+        <button type="button" data-revert>Revert</button>
+        <button class="primary" disabled>Save</button>
+      </div>
+    </form>
+  </template>
+</section>

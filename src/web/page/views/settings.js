@@ -1,6 +1,6 @@
 // Settings view: one tab per section, each saved on its own.
 const zroSettings = (() => {
-  const SECTIONS = ["provider", "workspace", "agent", "tools", "plugins"];
+  const SECTIONS = ["provider", "models", "workspace", "agent", "tools", "plugins"];
   const TAB_KEY = "zro.settings.tab";
   const LIMIT = 20000; // validate_agent_settings in src/backend/agent/mod.rs
 
@@ -427,7 +427,126 @@ const zroSettings = (() => {
       reloadButton.disabled = false;
     });
 
+    // ---- which models the chat picker offers, one form per provider
+    const modelForms = [];
+    const modelTemplate = $("model-provider-template");
+
+    // The names a form lists: what the provider offers, then saved names it no longer lists.
+    const modelNames = (listed, shown) => [...listed, ...(shown ?? []).filter((name) => !listed.includes(name))];
+
+    // One provider's checklist. `saved` is what the server holds; Save lights up when the ticks differ.
+    function modelSection(provider) {
+      const form = modelTemplate.content.firstElementChild.cloneNode(true);
+      const part = (name) => form.querySelector(`[data-${name}]`);
+      const list = part("list");
+      const save = form.querySelector(".primary");
+      let listed = [];
+      let saved = new Set();
+
+      part("name").append(provider.name);
+      if (provider.default) part("name").append(badge("default"));
+
+      const boxes = () => [...list.querySelectorAll("input")];
+      const ticked = () => new Set(boxes().filter((box) => box.checked).map((box) => box.value));
+      const isDirty = () => {
+        const now = ticked();
+        return now.size !== saved.size || [...now].some((name) => !saved.has(name));
+      };
+
+      function sync() {
+        const all = boxes();
+        part("count").textContent = all.length ? `${ticked().size} of ${all.length} shown` : "";
+        save.disabled = !isDirty();
+      }
+
+      function modelRow(name) {
+        const item = document.createElement("li");
+        const label = document.createElement("label");
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.name = "model";
+        box.value = name;
+        box.checked = saved.has(name);
+        label.append(box, name);
+        if (!listed.includes(name)) label.append(badge("not listed", "The provider no longer lists this model.", true));
+        item.append(label);
+        return item;
+      }
+
+      // Shows the server's choice for this provider: null means every listed model.
+      function show(shown) {
+        saved = new Set(shown ?? listed);
+        fillList(list, modelNames(listed, shown).map(modelRow), "No models found. The provider may be unreachable or need a key.");
+        part("filter").value = "";
+        sync();
+      }
+
+      // Select all / Deselect all act on the rows the filter leaves visible.
+      function setVisible(checked) {
+        for (const box of boxes()) if (!box.closest("li").hidden) box.checked = checked;
+        say(form, "");
+        sync();
+      }
+
+      part("filter").addEventListener("input", () => {
+        const needle = part("filter").value.trim().toLowerCase();
+        for (const box of boxes()) box.closest("li").hidden = !box.value.toLowerCase().includes(needle);
+      });
+      part("all").addEventListener("click", () => setVisible(true));
+      part("none").addEventListener("click", () => setVisible(false));
+      list.addEventListener("change", () => {
+        say(form, "");
+        sync();
+      });
+      form.querySelector("[data-revert]").addEventListener("click", () => {
+        say(form, "");
+        show([...saved]);
+      });
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        save.disabled = true;
+        say(form, "Saving…");
+        try {
+          const now = ticked();
+          const everything = listed.length > 0 && listed.every((name) => now.has(name));
+          const next = await api.setShownModels(provider.id, everything ? null : [...now]);
+          show(next.find((p) => p.id === provider.id)?.shown_models ?? null);
+          await onSaved?.();
+          say(form, "Saved.");
+        } catch (error) {
+          say(form, error.message, true);
+          sync();
+        }
+      });
+
+      say(form, "Loading models…");
+      api.models(provider.id).then(
+        (names) => {
+          listed = names;
+          show(provider.shown_models);
+          say(form, "");
+        },
+        (error) => {
+          show(provider.shown_models);
+          say(form, error.message, true);
+        },
+      );
+      modelForms.push({ isDirty });
+      return form;
+    }
+
+    // Rebuilds every provider's checklist from the server; each loads and fails on its own.
+    async function loadModelSections() {
+      const section = $("section-models");
+      await attempt(section, async () => {
+        const list = await api.providers();
+        modelForms.length = 0;
+        $("model-providers").replaceChildren(...list.map(modelSection));
+      });
+    }
+
     // ---- page chrome
+    let ready = false; // the first tab opens before show() loads the sections
     const tabs = [...root.querySelectorAll("[data-tab]")];
     function openTab(id) {
       if (!tabs.some((tab) => tab.dataset.tab === id)) id = tabs[0].dataset.tab;
@@ -438,6 +557,7 @@ const zroSettings = (() => {
         $(tab.dataset.tab).hidden = !active;
       }
       localStorage.setItem(TAB_KEY, id);
+      if (ready && id === "section-models" && !modelForms.some((form) => form.isDirty())) void loadModelSections();
     }
     root.querySelector(".tabs").addEventListener("click", (event) => {
       const id = event.target.dataset?.tab;
@@ -458,12 +578,13 @@ const zroSettings = (() => {
     });
 
     window.addEventListener("beforeunload", (event) => {
-      if (model.isDirty() || agent.isDirty()) event.preventDefault();
+      if (model.isDirty() || agent.isDirty() || modelForms.some((form) => form.isDirty())) event.preventDefault();
     });
 
     return {
       root,
       async show() {
+        ready = true;
         await Promise.all([
           attempt(providerBar, async () => {
             await showProviders(await api.providers());
@@ -473,6 +594,7 @@ const zroSettings = (() => {
           attempt(agentForm, async () => agent.fill(await api.mainAgent())),
           loadTools(),
           loadPlugins(),
+          loadModelSections(),
         ]);
         await browse(folders.default || "~");
       },

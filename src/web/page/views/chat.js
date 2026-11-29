@@ -182,7 +182,8 @@ const zroChat = (() => {
       const now = parseModel(choice);
       modelSelect.setOptions(
         providers.map((p) => {
-          const names = modelLists[p.id] ?? [];
+          // shown_models null offers everything the provider lists; the chat's own model stays regardless.
+          const names = (modelLists[p.id] ?? []).filter((m) => !Array.isArray(p.shown_models) || p.shown_models.includes(m));
           const shown = p.id === now.provider && now.model && !names.includes(now.model) ? [...names, now.model] : names;
           return {
             group: p.default ? `${p.name} (default)` : p.name,
