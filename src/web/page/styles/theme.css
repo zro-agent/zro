@@ -1,0 +1,75 @@
+/* Paper: warm and editorial. Dark is the default; the light set applies when the page
+   is set to light, or when the system is light and the page is left on auto. */
+:root {
+  color-scheme: dark;
+
+  --bg: #1c1a17;
+  --bg-raised: #161411;
+  --bg-input: #232019;
+  --line: #3d382f;
+
+  --text: #ece6d8;
+  --text-dim: #8e8777;
+
+  /* One accent: sage. It marks identity and the primary action, nothing else. */
+  --accent: #8fbf9a;
+  --accent-soft: rgba(143, 191, 154, 0.14);
+  --accent-line: rgba(143, 191, 154, 0.5);
+  --signal: #8fbf9a;
+  --signal-fg: #14231a;
+
+  --user-bg: #2f2b25;
+  --user-line: #3d382f;
+
+  --bad: #e07a6b;
+  --ok: #6fd08a;
+
+  --focus: var(--accent);
+
+  --font-ui: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", "DejaVu Sans Mono", ui-monospace, monospace;
+  --font-voice: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --shadow-pop: 0 6px 24px rgba(0, 0, 0, 0.5);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4efe6;
+  --bg-raised: #ebe4d6;
+  --bg-input: #fbf8f2;
+  --line: #cfc6b1;
+  --text: #1b1a17;
+  --text-dim: #7a7466;
+  --accent: #2f5d3a;
+  --accent-soft: rgba(47, 93, 58, 0.1);
+  --accent-line: rgba(47, 93, 58, 0.5);
+  --signal: #2f5d3a;
+  --signal-fg: #f4efe6;
+  --user-bg: #e3dac6;
+  --user-line: #cfc6b1;
+  --bad: #b3372a;
+  --ok: #2f8a48;
+  --shadow-pop: 0 6px 24px rgba(60, 40, 10, 0.18);
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    color-scheme: light;
+    --bg: #f4efe6;
+    --bg-raised: #ebe4d6;
+    --bg-input: #fbf8f2;
+    --line: #cfc6b1;
+    --text: #1b1a17;
+    --text-dim: #7a7466;
+    --accent: #2f5d3a;
+    --accent-soft: rgba(47, 93, 58, 0.1);
+    --accent-line: rgba(47, 93, 58, 0.5);
+    --signal: #2f5d3a;
+    --signal-fg: #f4efe6;
+    --user-bg: #e3dac6;
+    --user-line: #cfc6b1;
+    --bad: #b3372a;
+    --ok: #2f8a48;
+    --shadow-pop: 0 6px 24px rgba(60, 40, 10, 0.18);
+  }
+}

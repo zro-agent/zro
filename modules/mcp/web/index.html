@@ -6,39 +6,22 @@
 <title>MCP servers</title>
 <link rel="icon" href="/assets/icons/zro.svg" type="image/svg+xml">
 <link rel="icon" href="/assets/icons/favicon.ico" sizes="any">
+<link rel="stylesheet" href="/assets/styles/theme.css">
+<script src="/assets/lib/theme.js"></script>
 <style>
-:root {
-  color-scheme: dark;
-  --bg: #101215;
-  --bg-raised: #181b20;
-  --bg-input: #20242b;
-  --line: #353a43;
-  --text: #e4e8ee;
-  --text-dim: #9aa4b0;
-  --accent: #f9507a;
-  --accent-soft: rgba(249, 80, 122, 0.14);
-  --accent-line: rgba(249, 80, 122, 0.5);
-  --signal: #f7da5f;
-  --signal-soft: rgba(247, 218, 95, 0.12);
-  --signal-fg: #101215;
-  --ok: #7fd49a;
-  --bad: #f5756a;
-  --focus: var(--signal);
-  --font-ui: "IBM Plex Mono", "DejaVu Sans Mono", ui-monospace, monospace;
-}
 *, *::before, *::after { box-sizing: border-box; }
 html, body { margin: 0; min-height: 100%; }
 body { font: 14px/1.6 var(--font-ui); color: var(--text); background: var(--bg); overflow-wrap: anywhere; }
 [hidden] { display: none !important; }
 button, input, textarea { font: inherit; color: inherit; }
 button {
-  background: var(--bg-input); border: 1px solid var(--line); border-radius: 6px;
-  padding: 4px 10px; cursor: pointer; text-transform: uppercase; letter-spacing: 0.06em;
+  background: var(--bg-input); border: 1px solid var(--line); border-radius: 8px;
+  padding: 5px 12px; cursor: pointer;
 }
 button:hover { border-color: var(--accent-line); }
 button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 button:disabled { opacity: 0.5; cursor: default; }
-.primary { border-color: var(--signal); background: var(--signal); color: var(--signal-fg); box-shadow: 0 0 12px var(--signal-soft); }
+.primary { border-color: var(--signal); background: var(--signal); color: var(--signal-fg); }
 .primary:hover:not(:disabled) { border-color: var(--signal); }
 .danger:hover { border-color: var(--bad); color: var(--bad); }
 
@@ -50,7 +33,7 @@ p { margin: 0; }
 .small { font-size: 12px; }
 
 .notice { border: 1px solid var(--line); border-left-width: 3px; border-radius: 6px; padding: 8px 12px; background: var(--bg-raised); }
-.notice.warn { border-color: var(--signal); background: var(--signal-soft); }
+.notice.warn { border-color: var(--signal); background: var(--accent-soft); }
 .notice.ok { border-color: var(--ok); }
 .notice.err { border-color: var(--bad); color: var(--bad); }
 
@@ -58,7 +41,7 @@ p { margin: 0; }
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .row .grow { margin-right: auto; }
 .name { font-weight: 700; }
-.badge { font-size: 12px; border: 1px solid; border-radius: 999px; padding: 0 8px; text-transform: uppercase; letter-spacing: 0.06em; }
+.badge { font-size: 12px; border: 1px solid; border-radius: 999px; padding: 0 8px; }
 .badge.running { color: var(--ok); border-color: var(--ok); }
 .badge.failed { color: var(--bad); border-color: var(--bad); }
 .cmd { color: var(--text-dim); font-size: 13px; }
@@ -69,7 +52,7 @@ details summary:hover { color: var(--text); }
 .tool b { color: var(--signal); font-weight: 500; }
 
 form { gap: 10px; }
-label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.06em; }
+label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--text-dim); }
 input, textarea {
   background: var(--bg-input); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px;
   width: 100%; text-transform: none; letter-spacing: 0; font-size: 14px;

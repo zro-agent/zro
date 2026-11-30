@@ -323,6 +323,8 @@ Rules:
 
 A page is a static file the chat sidebar links to. Declare it in `init` and put the file in `web/` inside the plugin folder.
 
+To match the app's look (colours, fonts, light and dark), add `<link rel="stylesheet" href="/assets/styles/theme.css">` and `<script src="/assets/lib/theme.js"></script>` to the page's `<head>`, then use the variables: `--bg`, `--bg-raised`, `--bg-input`, `--line`, `--text`, `--text-dim`, `--accent`, `--ok`, `--bad` and the fonts `--font-ui`, `--font-mono`, `--font-voice`. The theme follows the system unless the user picked one with the Theme button in the sidebar.
+
 ```
 ~/.zroagent/extensions/plugin-list/
   plugin.py

@@ -1,39 +1,5 @@
-/* A chat app, bare minimum: three regions, a gear for settings, model on the right. */
-
-:root {
-  color-scheme: dark;
-
-  /* Grey night: neutral cool grey, no colour cast. */
-  --bg: #101215;
-  --bg-raised: #181b20;
-  --bg-input: #20242b;
-  --line: #353a43;
-
-  /* Text: clean paper white. */
-  --text: #e4e8ee;
-  --text-dim: #9aa4b0;
-
-  /* Neon pair on plain grey: hot red-pink is the accent, sodium yellow the second voice. */
-  --accent: #f9507a;
-  --accent-soft: rgba(249, 80, 122, 0.14);
-  --accent-line: rgba(249, 80, 122, 0.5);
-  --accent-glow: rgba(249, 80, 122, 0.2);
-  --signal: #f7da5f;
-  --signal-soft: rgba(247, 218, 95, 0.12);
-  --signal-fg: #101215;
-
-  /* The user's turn: neutral lift, accent edge. */
-  --user-bg: #1d2229;
-  --user-line: #f9507a;
-
-  /* Status. */
-  --bad: #f5756a;
-
-  --focus: var(--signal);
-
-  /* One voice everywhere: the mono face is the whole app. */
-  --font-ui: "IBM Plex Mono", "DejaVu Sans Mono", ui-monospace, monospace;
-}
+/* A chat app, bare minimum: three regions, a gear for settings, model on the right.
+   The colours and fonts live in theme.css, which plugin pages share. */
 
 *,
 *::before,
@@ -73,15 +39,21 @@ textarea {
 button {
   background: var(--bg-input);
   border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 4px 10px;
+  border-radius: 8px;
+  padding: 5px 12px;
   cursor: pointer;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
 }
 
 button:hover {
   border-color: var(--accent-line);
+}
+
+/* A control that should not compete with the content: no fill, no edge until hovered. */
+button.quiet {
+  background: none;
+  border-color: transparent;
+  color: var(--text-dim);
+  font-size: 12px;
 }
 
 button:focus-visible,
@@ -96,19 +68,18 @@ button:disabled {
   cursor: default;
 }
 
-/* The primary action: a lit key, so sending reads as power, not decoration. */
+/* The primary action: the one filled accent control on screen. */
 #send,
 .primary {
   border-color: var(--signal);
   background: var(--signal);
   color: var(--signal-fg);
-  box-shadow: 0 0 12px var(--signal-soft);
 }
 
 #send:hover,
 .primary:hover:not(:disabled) {
   border-color: var(--signal);
-  box-shadow: 0 0 16px var(--accent-glow);
+  filter: brightness(1.08);
 }
 
 /* ---------- chat: rail, conversation, composer ---------- */
@@ -166,7 +137,7 @@ button:disabled {
 .chat-row.active,
 .page-open.active {
   background: var(--accent-soft);
-  box-shadow: inset 2px 0 0 var(--accent), 0 0 10px var(--accent-glow);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .chat-open {
@@ -226,8 +197,7 @@ button:disabled {
 
 .top h1 {
   margin: 0;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
+  font: 500 15px/1.4 var(--font-voice);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -269,7 +239,7 @@ button:disabled {
 
 .empty h2 {
   margin: 0;
-  font-size: 22px;
+  font: 500 28px/1.2 var(--font-voice);
   color: var(--text);
 }
 
@@ -313,11 +283,8 @@ button:disabled {
 }
 
 .turn-inner {
-  max-width: min(78%, 620px);
-  padding: 8px 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--bg-raised);
+  max-width: min(82%, 640px);
+  padding: 4px 0;
 }
 
 /* The user's bubble: terminal teal, hung on the right edge. */
@@ -326,21 +293,21 @@ button:disabled {
 }
 
 .turn.user .turn-inner {
+  padding: 8px 14px;
   background: var(--user-bg);
-  border-color: var(--user-line);
-  border-bottom-right-radius: 3px;
-  box-shadow: 0 0 10px var(--accent-soft);
+  border-radius: 16px 16px 4px 16px;
 }
 
-.turn:not(.user) .turn-inner {
-  border-bottom-left-radius: 3px;
+/* zro speaks in the serif voice; the chrome around it stays sans. */
+.turn:not(.user) .prose {
+  font-family: var(--font-voice);
+  font-size: 16px;
+  line-height: 1.65;
 }
 
 .turn-inner strong {
   display: block;
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
+  font-size: 12px;
   color: var(--text-dim);
   margin-bottom: 2px;
 }
@@ -355,10 +322,11 @@ button:disabled {
 
 /* A tool call: the top line of the bubble it produced, quieter than the answer. */
 .turn-note {
-  padding: 2px 0 4px;
-  margin-bottom: 4px;
-  border-bottom: 1px solid var(--line);
-  font-size: 12px;
+  padding: 5px 8px;
+  margin-bottom: 6px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  font: 12px/1.5 var(--font-mono);
   color: var(--text-dim);
 }
 
@@ -428,14 +396,13 @@ button:disabled {
   display: flex;
   flex-direction: column;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 14px;
   margin: 0 auto 12px;
   background: var(--bg-input);
 }
 
 .composer:focus-within {
-  border-color: var(--signal);
-  box-shadow: 0 0 12px var(--signal-soft);
+  border-color: var(--accent-line);
 }
 
 .composer textarea {
@@ -546,7 +513,7 @@ input.dd-trigger + .dd-caret {
   background: var(--bg-raised);
   border: 1px solid var(--line);
   border-radius: 6px;
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
+  box-shadow: var(--shadow-pop);
   font: 12px/1.5 var(--font-ui);
   color: var(--text);
 }
@@ -580,9 +547,7 @@ input.dd-trigger + .dd-caret {
 .dd-group {
   padding: 6px 8px 2px;
   color: var(--text-dim);
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  font-size: 12px;
 }
 
 /* ---------- settings: one tab per section ---------- */
@@ -1063,6 +1028,8 @@ input.dd-trigger + .dd-caret {
 
 .prose code,
 .prose pre {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
 }
 
 .prose code {
@@ -1098,8 +1065,8 @@ input.dd-trigger + .dd-caret {
 .prose h1,
 .prose h2,
 .prose h3 {
-  color: var(--accent);
-  letter-spacing: 0.02em;
+  font-weight: 500;
+  letter-spacing: 0;
 }
 
 /* A failed reply carries the error tone, never the accent. */
