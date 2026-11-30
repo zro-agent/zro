@@ -52,6 +52,28 @@ pub fn save_config(config: Config) -> Result<(), String> {
     write_atomic(CONFIG, &serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?)
 }
 
+/// The persona a new install starts with: reads and searches, never changes anything.
+fn default_personas() -> Vec<Persona> {
+    vec![Persona {
+        name: "researcher".into(),
+        instructions: "You are a researcher. Find the answer to the task by reading files and running read-only commands such as ls, grep and git log. Never edit, write, move or delete anything. Finish with a short, concrete report: what you found, where (file paths and line numbers), and what you could not check.".into(),
+        tools: Some(serde_json::json!({"deny": ["edit", "write"]})),
+        model: None,
+        provider: None,
+    }]
+}
+
+/// Creates `personas.json` with the default persona the first time only: a file that exists,
+/// even an empty list the user saved, is theirs.
+pub fn ensure_personas() {
+    if Path::new(PERSONAS).exists() {
+        return;
+    }
+    if let Err(e) = save_personas(&default_personas()) {
+        eprintln!("zro-subagent: {e}");
+    }
+}
+
 /// No file means no personas; an unreadable one is reported.
 pub fn load_personas() -> Result<Vec<Persona>, String> {
     if !Path::new(PERSONAS).exists() {
@@ -110,6 +132,11 @@ mod tests {
 
     fn persona(name: &str, tools: Option<Value>) -> Persona {
         Persona { name: name.into(), instructions: "do it".into(), tools, model: None, provider: None }
+    }
+
+    #[test]
+    fn the_default_persona_is_valid() {
+        assert!(validate(&default_personas()).is_ok());
     }
 
     #[test]

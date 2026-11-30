@@ -396,6 +396,7 @@ The second plugin lets the agent delegate work. Its program is `zro-subagent` (o
   caller's `context` (`parent` set means at least 1).
 - **Personas** in `personas.json`: `[{"name","instructions","tools":{"allow":[...]}|{"deny":[...]},"model","provider"}]`.
   A `name` is 1-40 lowercase letters, digits, `-` or `_`; instructions are 1-20000 characters.
+  A new install gets one persona, `researcher` (reads and runs read-only commands, `edit` and `write` denied), created once when `personas.json` does not exist; delete it on the page and it stays deleted.
 - **Cancelling.** The plugin subscribes to `turn_cancelled`: stopping a chat's turn cancels
   its running subagents.
 - **Page and `rpc`** (`/ext/subagent/index.html`): `status`, `save_personas`, `save_config`

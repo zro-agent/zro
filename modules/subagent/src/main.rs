@@ -34,6 +34,7 @@ async fn handle(app: &App, message: &Value) -> Value {
     match message["type"].as_str() {
         Some("init") => {
             store::load_config(); // creates config.json with the defaults
+            store::ensure_personas();
             tools::init_reply()
         }
         Some("tool") => {
