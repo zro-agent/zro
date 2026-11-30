@@ -3,10 +3,11 @@ name = "zrocore"
 version = "0.1.0"
 edition = "2024"
 
-# The bundled MCP plugin is its own crate (bundled/mcp). build.rs compiles it separately and
-# zrocore embeds the result, so `cargo build` and `cargo run` need no extra step.
+# The bundled plugins (bundled/mcp, bundled/subagent) are their own crates. build.rs compiles
+# them separately and zrocore embeds the results, so `cargo build` and `cargo run` need no
+# extra step.
 [workspace]
-members = ["bundled/mcp"]
+members = ["bundled/mcp", "bundled/subagent"]
 default-members = ["."]
 
 [dependencies]

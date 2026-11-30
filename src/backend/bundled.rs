@@ -12,14 +12,19 @@ use std::path::Path;
 #[include = "*/web/*"]
 struct Bundled;
 
-/// The MCP bridge's program, compiled by `build.rs` from `bundled/mcp`.
-const MCP_PROGRAM: &[u8] = include_bytes!(env!("ZRO_MCP_PROGRAM"));
+/// Each bundled plugin: its folder under `bundled/` and its program, compiled by `build.rs`.
+const PLUGINS: [(&str, &[u8]); 2] = [
+    ("mcp", include_bytes!(env!("ZRO_MCP_PROGRAM"))),
+    ("subagent", include_bytes!(env!("ZRO_SUBAGENT_PROGRAM"))),
+];
 
 /// Puts the bundled plugins in `extensions`. Problems are logged and skipped, so a plugin
 /// that cannot be installed never stops the app.
 pub fn install(extensions: &Path) {
-    if let Err(error) = install_one(extensions, "mcp", MCP_PROGRAM) {
-        tracing::warn!(plugin = "mcp", %error, "Bundled plugin not installed");
+    for (folder, program) in PLUGINS {
+        if let Err(error) = install_one(extensions, folder, program) {
+            tracing::warn!(plugin = folder, %error, "Bundled plugin not installed");
+        }
     }
 }
 
@@ -78,7 +83,7 @@ mod tests {
     use super::install_one;
 
     #[test]
-    fn the_mcp_plugin_is_installed_refreshed_and_never_overwrites_someone_elses() {
+    fn a_bundled_plugin_is_installed_refreshed_and_never_overwrites_someone_elses() {
         let extensions = tempfile::tempdir().unwrap();
         let dir = extensions.path().join("mcp");
 
@@ -107,5 +112,17 @@ mod tests {
         install_one(own.path(), "mcp", b"program v1").unwrap();
         assert!(!own.path().join("mcp/web").exists());
         assert_eq!(std::fs::read_to_string(own.path().join("mcp/plugin.py")).unwrap(), "# mine");
+    }
+
+    /// Every bundled plugin gets installed, each with its own page and program.
+    #[test]
+    fn every_bundled_plugin_is_installed() {
+        let extensions = tempfile::tempdir().unwrap();
+        super::install(extensions.path());
+        for folder in ["mcp", "subagent"] {
+            let dir = extensions.path().join(folder);
+            assert!(dir.join("web/index.html").is_file(), "{folder} page");
+            assert!(dir.join("plugin").is_file(), "{folder} program");
+        }
     }
 }
