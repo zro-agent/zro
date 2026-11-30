@@ -588,8 +588,39 @@ input.dd-trigger + .dd-caret {
 .section {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 16px;
   padding: 16px 0;
+}
+
+/* Each part of a tab is its own panel, so where one setting ends and the next begins is clear. */
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.block > h2,
+.block > .section-head {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.browser {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+}
+
+.browser h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
 }
 
 .section[hidden] {
@@ -1102,4 +1133,10 @@ input.dd-trigger + .dd-caret {
   .rail {
     display: none;
   }
+}
+
+/* The built-in tools are a short, fixed list: show all of it, no scroll box inside a panel. */
+#builtin-list {
+  max-height: none;
+  overflow: visible;
 }

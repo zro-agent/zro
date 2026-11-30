@@ -82,7 +82,7 @@ const zroSettings = (() => {
       say(form, "");
       sync();
     });
-    form.querySelector("[data-revert]").addEventListener("click", () => {
+    form.querySelector("[data-revert]")?.addEventListener("click", () => {
       say(form, "");
       fill(data);
     });
@@ -584,7 +584,7 @@ const zroSettings = (() => {
 
     function showFolders(next) {
       folders = next;
-      fillList($("workspace-saved"), folders.workspaces.map(savedRow), "No folders yet. Add one below.");
+      fillList($("workspace-saved"), folders.workspaces.map(savedRow), "No folders yet. Add one with the button above.");
       addButton.disabled = !browsing || folders.workspaces.includes(browsing);
     }
 
@@ -632,7 +632,23 @@ const zroSettings = (() => {
 
     upButton.addEventListener("click", () => browse(browsing.replace(/\/[^/]+\/?$/, "") || "/"));
 
-    addButton.addEventListener("click", () => change(() => api.addWorkspace(browsing), "Folder added."));
+    // The folder picker only exists while a folder is being added.
+    const browser = $("workspace-browser");
+    const closeBrowser = () => {
+      browser.hidden = true;
+      $("workspace-new").hidden = false;
+    };
+    $("workspace-new").addEventListener("click", () => {
+      browser.hidden = false;
+      $("workspace-new").hidden = true;
+      void browse(folders.default || "~");
+    });
+    $("workspace-cancel").addEventListener("click", closeBrowser);
+
+    addButton.addEventListener("click", async () => {
+      await change(() => api.addWorkspace(browsing), "Folder added.");
+      closeBrowser();
+    });
 
     // ---- agent: the model new chats start with, and how the agent behaves
     const modelForm = $("model-form");
@@ -783,7 +799,7 @@ const zroSettings = (() => {
           attempt(agentForm, async () => agent.fill(await api.mainAgent())),
           loadTools(),
         ]);
-        await browse(folders.default || "~");
+        closeBrowser();
       },
     };
   }
