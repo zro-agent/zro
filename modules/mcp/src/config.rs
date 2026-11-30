@@ -8,7 +8,12 @@ const FILE: &str = "servers.json";
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ServerConfig {
     pub name: String,
+    /// A local server: this program is started and spoken to over stdio.
+    #[serde(default)]
     pub command: String,
+    /// A remote server: its streamable HTTP endpoint. Set this or `command`, not both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     #[serde(default)]
     pub args: Vec<String>,
     /// May hold secrets: never log it.
@@ -59,8 +64,14 @@ pub fn validate(servers: &[ServerConfig]) -> Result<(), String> {
             return Err(format!("duplicate server name {name:?}"));
         }
         seen.push(name);
-        if s.command.trim().is_empty() {
-            return Err(format!("server {name:?} has no command"));
+        let remote = s.url.as_deref().map(str::trim).filter(|u| !u.is_empty());
+        match (remote, s.command.trim().is_empty()) {
+            (Some(_), false) => return Err(format!("server {name:?} has both a command and a url: use one")),
+            (Some(url), true) if !(url.starts_with("http://") || url.starts_with("https://")) => {
+                return Err(format!("server {name:?}: the url must start with http:// or https://"));
+            }
+            (None, true) => return Err(format!("server {name:?} has no command or url")),
+            _ => {}
         }
     }
     Ok(())
@@ -77,7 +88,7 @@ mod tests {
     use super::*;
 
     fn server(name: &str, command: &str) -> ServerConfig {
-        ServerConfig { name: name.into(), command: command.into(), args: vec![], env: Default::default() }
+        ServerConfig { name: name.into(), command: command.into(), url: None, args: vec![], env: Default::default() }
     }
 
     #[test]
@@ -92,6 +103,15 @@ mod tests {
         }
         assert!(validate(&[server("a", "x"), server("a", "y")]).is_err());
         assert!(validate(&[server("a", "  ")]).is_err());
+    }
+
+    #[test]
+    fn a_server_is_local_or_remote_not_both() {
+        let remote = |url: &str, command: &str| ServerConfig { url: Some(url.into()), ..server("r", command) };
+        assert!(validate(&[remote("https://example.com/mcp", "")]).is_ok());
+        assert!(validate(&[remote("https://example.com/mcp", "npx")]).is_err());
+        assert!(validate(&[remote("ftp://example.com", "")]).is_err());
+        assert!(validate(&[remote("  ", "")]).is_err());
     }
 
     #[test]

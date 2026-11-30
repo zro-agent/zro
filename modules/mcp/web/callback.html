@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Signing in</title>
+<link rel="icon" href="/assets/icons/zro.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/styles/theme.css">
+<script src="/assets/lib/theme.js"></script>
+<style>
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--text); font: 13px/1.6 var(--font-ui); }
+main { max-width: 420px; padding: 16px; text-align: center; }
+.err { color: var(--bad); white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<main><p id="msg">Finishing sign-in…</p></main>
+<script>
+// The server sends the browser here with ?code and ?state; this page hands them to the plugin.
+const msg = document.getElementById("msg");
+const q = new URLSearchParams(location.search);
+
+function fail(text) {
+  msg.className = "err";
+  msg.textContent = text;
+}
+
+async function finish() {
+  if (q.get("error")) return fail("Sign-in was refused: " + (q.get("error_description") || q.get("error")));
+  if (!q.get("code") || !q.get("state")) return fail("This page needs a sign-in code. Start again from the MCP page.");
+  const res = await fetch("/api/ext/mcp/rpc", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "oauth_callback", code: q.get("code"), state: q.get("state"), iss: q.get("iss") }),
+  });
+  const text = await res.text();
+  if (!res.ok) return fail(text.trim() || "Sign-in failed (HTTP " + res.status + ").");
+  // The new tools only reach the model after plugins reload.
+  await fetch("/api/extensions", { method: "POST" });
+  new BroadcastChannel("zro-mcp").postMessage("signed-in");
+  msg.textContent = "Signed in. You can close this tab.";
+  history.replaceState(null, "", location.pathname);
+}
+
+finish().catch((e) => fail(e.message));
+</script>
+</body>
+</html>

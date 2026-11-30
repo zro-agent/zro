@@ -44,6 +44,7 @@ p { margin: 0; }
 .badge { font-size: 12px; border: 1px solid; border-radius: 999px; padding: 0 8px; }
 .badge.running { color: var(--ok); border-color: var(--ok); }
 .badge.failed { color: var(--bad); border-color: var(--bad); }
+.badge.needs_sign_in { color: var(--text); border-color: var(--accent); }
 .cmd { color: var(--text-dim); font-size: 13px; }
 .error { color: var(--bad); font-size: 13px; white-space: pre-wrap; }
 details summary { cursor: pointer; color: var(--text-dim); }
@@ -53,7 +54,7 @@ details summary:hover { color: var(--text); }
 
 form { gap: 10px; }
 label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--text-dim); }
-input, textarea {
+input, textarea, select {
   background: var(--bg-input); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px;
   width: 100%; text-transform: none; letter-spacing: 0; font-size: 14px;
 }
@@ -70,15 +71,21 @@ textarea { resize: vertical; min-height: 4.5em; }
     <button id="refresh" type="button">Refresh</button>
     <button id="add" type="button" class="primary">Add server</button>
   </header>
-  <p class="dim">MCP servers are programs this plugin runs. Their tools reach the model through tool_search, prefixed <code>server.tool</code>. No servers are configured by default.</p>
-  <div class="notice warn"><b>Warning:</b> a server runs arbitrary commands on your machine with your permissions. Only add servers you trust.</div>
+  <p class="dim">Local servers are programs this plugin runs; remote servers are reached over HTTP and can ask you to sign in. Their tools reach the model through tool_search, prefixed <code>server.tool</code>.</p>
+  <div class="notice warn"><b>Warning:</b> a local server runs arbitrary commands on your machine with your permissions. Only add servers you trust.</div>
   <div id="notice" class="notice" hidden role="status"></div>
   <form id="form" class="card" hidden autocomplete="off">
     <div class="presets"><span class="dim small">Examples:</span></div>
     <label>Name <input id="f-name" required maxlength="40" placeholder="filesystem" spellcheck="false"></label>
-    <label>Command <input id="f-command" required placeholder="npx" spellcheck="false"></label>
-    <label>Arguments (one per line) <textarea id="f-args" spellcheck="false"></textarea></label>
-    <label>Environment (KEY=VALUE per line) <textarea id="f-env" spellcheck="false"></textarea></label>
+    <label>Kind
+      <select id="f-kind"><option value="local">Local command</option><option value="remote">Remote URL</option></select>
+    </label>
+    <div id="f-local" style="display:contents">
+      <label>Command <input id="f-command" required placeholder="npx" spellcheck="false"></label>
+      <label>Arguments (one per line) <textarea id="f-args" spellcheck="false"></textarea></label>
+      <label>Environment (KEY=VALUE per line) <textarea id="f-env" spellcheck="false"></textarea></label>
+    </div>
+    <label id="f-remote" hidden>URL <input id="f-url" type="url" placeholder="https://example.com/mcp" spellcheck="false"></label>
     <div id="form-error" class="notice err" hidden></div>
     <div class="row">
       <button type="submit" class="primary" id="save">Save</button>
@@ -149,7 +156,7 @@ function render() {
 function card(s) {
   const c = el("div", "card");
   const head = el("div", "row");
-  head.append(el("span", "name", s.name), el("span", "badge " + s.status, s.status));
+  head.append(el("span", "name", s.name), el("span", "badge " + s.status, s.status.replaceAll("_", " ")));
   const actions = el("span", "row");
   actions.style.marginLeft = "auto";
   const edit = el("button", "", "Edit");
@@ -160,10 +167,18 @@ function card(s) {
   rm.onclick = () => remove(s.name);
   actions.append(edit, rm);
   head.append(actions);
-  c.append(head, el("div", "cmd", [s.command, ...s.args].join(" ")));
+  c.append(head, el("div", "cmd", s.url ? s.url : [s.command, ...s.args].join(" ")));
+  if (s.auth === "needed" || s.auth === "signed_in") {
+    const row = el("div", "row");
+    const b = el("button", s.auth === "needed" ? "primary" : "", s.auth === "needed" ? "Sign in" : "Sign out");
+    b.type = "button";
+    b.onclick = () => (s.auth === "needed" ? signIn(s.name) : signOut(s.name));
+    row.append(b);
+    c.append(row);
+  }
   const keys = Object.keys(s.env || {});
   if (keys.length) c.append(el("div", "cmd small", "env: " + keys.join(", ") + " (values hidden)"));
-  if (s.error) c.append(el("div", "error", s.error));
+  if (s.error && s.auth !== "needed") c.append(el("div", "error", s.error));
   if (s.tools && s.tools.length) {
     const d = el("details");
     d.append(el("summary", "", s.tools.length + (s.tools.length === 1 ? " tool" : " tools")));
@@ -179,14 +194,63 @@ function card(s) {
 }
 
 function toSpec(s) {
-  return { name: s.name, command: s.command, args: s.args, env: s.env || {} };
+  return s.url ? { name: s.name, url: s.url } : { name: s.name, command: s.command, args: s.args, env: s.env || {} };
 }
+
+// The callback page, served by this app, is where the sign-in comes back to.
+const REDIRECT = () => location.origin + "/ext/mcp/callback.html";
+
+async function reloadPlugins() {
+  await fetch("/api/extensions", { method: "POST" });
+}
+
+async function signIn(name) {
+  // Opened now, inside the click, so the browser does not block it; pointed at the server below.
+  const tab = window.open("", "_blank");
+  try {
+    const { auth_url } = await rpc({ action: "oauth_start", name, redirect_uri: REDIRECT() });
+    if (tab) {
+      tab.location = auth_url;
+      showNotice("ok", "Finish signing in in the new tab. This list updates when you are done.");
+    } else {
+      // Pop-ups are blocked: a link the user clicks themselves still works.
+      showNotice("warn", "Your browser blocked the sign-in tab. ");
+      const link = el("a", "", "Open the sign-in page");
+      link.href = auth_url;
+      link.target = "_blank";
+      $("notice").append(link);
+    }
+  } catch (e) {
+    if (tab) tab.close();
+    showNotice("err", e.message);
+  }
+}
+
+async function signOut(name) {
+  try {
+    await rpc({ action: "oauth_signout", name });
+    await reloadPlugins();
+    showNotice("ok", "Signed out of " + name + ".");
+    await refresh();
+  } catch (e) {
+    showNotice("err", e.message);
+  }
+}
+
+// The callback tab tells this one when a sign-in is done.
+new BroadcastChannel("zro-mcp").onmessage = () => {
+  showNotice("ok", "Signed in.");
+  void refresh();
+};
 
 function openForm(name) {
   const s = servers.find((x) => x.name === name);
   editing = name;
   $("f-name").value = s ? s.name : "";
   $("f-name").readOnly = !!s;
+  $("f-kind").value = s && s.url ? "remote" : "local";
+  $("f-url").value = s && s.url ? s.url : "";
+  showKind();
   $("f-command").value = s ? s.command : "";
   $("f-args").value = s ? s.args.join("\n") : "";
   $("f-env").value = s ? Object.entries(s.env || {}).map(([k, v]) => k + "=" + v).join("\n") : "";
@@ -210,7 +274,16 @@ function fillPreset(p) {
   $("f-args").value = p.args.join("\n");
 }
 
+function showKind() {
+  const remote = $("f-kind").value === "remote";
+  $("f-local").style.display = remote ? "none" : "contents";
+  $("f-remote").hidden = !remote;
+  $("f-command").required = !remote;
+  $("f-url").required = remote;
+}
+
 function readForm() {
+  if ($("f-kind").value === "remote") return { name: $("f-name").value.trim(), url: $("f-url").value.trim() };
   const env = {};
   for (const line of $("f-env").value.split("\n")) {
     if (!line.trim()) continue;
@@ -294,6 +367,7 @@ $("refresh").onclick = refresh;
 $("add").onclick = () => openForm("");
 $("cancel").onclick = closeForm;
 $("form").onsubmit = submitForm;
+$("f-kind").onchange = showKind;
 refresh();
 </script>
 </body>

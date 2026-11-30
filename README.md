@@ -35,7 +35,7 @@ my-plugin/
 
 [**Building extensions**](public/docs/building-extensions.md) has complete, copy-paste examples: a tool, a guard, pages and more.
 
-**Bundled: MCP.** `cargo build` (or `cargo run`) also compiles `modules/mcp`, an MCP client plugin crate whose program is embedded in zrocore and installed on start. It runs no servers until you add some (sidebar entry **MCP**); their tools appear to the model as deferred tools. An MCP server is a program that runs with your permissions, so add only ones you trust.
+**Bundled: MCP.** `cargo build` (or `cargo run`) also compiles `modules/mcp`, an MCP client plugin crate whose program is embedded in zrocore and installed on start. It runs no servers until you add some, local commands or remote URLs with OAuth sign-in (sidebar entry **MCP**); their tools appear to the model as deferred tools. An MCP server is a program that runs with your permissions, so add only ones you trust.
 
 **Bundled: Subagents.** `modules/subagent` is built and installed the same way. It gives the agent `subagent_start`, `subagent_result`, `subagent_cancel` and `subagent_list`: each subagent is a hidden child chat that works in parallel, with limits for depth and parallel runs and optional personas (sidebar entry **Subagents**). A subagent runs tools with your permissions, like the main agent.
 

@@ -365,6 +365,17 @@ program in `zrocore`); the core process contains no MCP code.
   (sidebar entry *MCP*, `/ext/mcp/index.html`), which saves through `rpc`
   (`{"action":"status"}` and `{"action":"save","servers":[...]}`). A `name` is 1-40
   lowercase letters, digits, `-` or `_`, and unique.
+- **Remote servers and OAuth.** An entry with `"url"` instead of `"command"` is a remote MCP
+  server (streamable HTTP; set one of the two, not both). If it answers 401 and there is no
+  saved sign-in, its status is `needs_sign_in` and its card on the page has *Sign in*. Sign-in
+  is the standard flow: discovery (protected-resource and authorization-server metadata),
+  dynamic client registration, authorization code with PKCE. The page asks `rpc`
+  `{"action":"oauth_start","name","redirect_uri"}` and opens the returned URL; the server
+  redirects the browser to `/ext/mcp/callback.html` on this app, which sends the code to
+  `{"action":"oauth_callback","code","state"}` and reloads plugins. `redirect_uri` must end with
+  `/ext/mcp/callback.html` and a sign-in is only accepted for a `state` this plugin issued.
+  Tokens are saved per server in `oauth/<name>.json` beside `servers.json` (readable only by
+  the user) and refreshed when they run out; `{"action":"oauth_signout","name"}` deletes them.
 - **Tools.** Each server is spawned over stdio as an MCP server. All its tools are
   registered as **deferred** tools named `<server>.<tool>`, so the model finds them with
   `tool_search` and runs them with `use_tool`. `init` declares `"timeout": 120`, so a
