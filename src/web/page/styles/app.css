@@ -19,7 +19,7 @@ body {
 }
 
 body {
-  font: 14px/1.6 var(--font-ui);
+  font: 13px/1.6 var(--font-ui);
   color: var(--text);
   background: var(--bg);
 }
@@ -197,7 +197,7 @@ button:disabled {
 
 .top h1 {
   margin: 0;
-  font: 500 15px/1.4 var(--font-voice);
+  font: 500 14px/1.4 var(--font-ui);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -239,7 +239,7 @@ button:disabled {
 
 .empty h2 {
   margin: 0;
-  font: 500 28px/1.2 var(--font-voice);
+  font: 500 24px/1.2 var(--font-ui);
   color: var(--text);
 }
 
@@ -298,11 +298,10 @@ button:disabled {
   border-radius: 16px 16px 4px 16px;
 }
 
-/* zro speaks in the serif voice; the chrome around it stays sans. */
+/* zro's replies are the reading text, a touch larger and looser than the chrome. */
 .turn:not(.user) .prose {
-  font-family: var(--font-voice);
-  font-size: 16px;
-  line-height: 1.65;
+  font-size: 14px;
+  line-height: 1.7;
 }
 
 /* Only the "You" / "zro" label: a <strong> the model writes in a reply is plain bold. */
