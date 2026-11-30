@@ -1,1 +1,503 @@
-<!doctype html><title>Subagents</title><p>coming soon</p>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Subagents</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #101215;
+  --bg-raised: #181b20;
+  --bg-input: #20242b;
+  --line: #353a43;
+  --text: #e4e8ee;
+  --text-dim: #9aa4b0;
+  --accent: #f9507a;
+  --accent-soft: rgba(249, 80, 122, 0.14);
+  --accent-line: rgba(249, 80, 122, 0.5);
+  --signal: #f7da5f;
+  --signal-soft: rgba(247, 218, 95, 0.12);
+  --signal-fg: #101215;
+  --user-bg: #1d2229;
+  --ok: #7fd49a;
+  --bad: #f5756a;
+  --focus: var(--signal);
+  --font-ui: "IBM Plex Mono", "DejaVu Sans Mono", ui-monospace, monospace;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; }
+body { font: 14px/1.6 var(--font-ui); color: var(--text); background: var(--bg); overflow-wrap: anywhere; }
+[hidden] { display: none !important; }
+button, input, textarea, select { font: inherit; color: inherit; }
+button {
+  background: var(--bg-input); border: 1px solid var(--line); border-radius: 6px;
+  padding: 4px 10px; cursor: pointer; text-transform: uppercase; letter-spacing: 0.06em;
+}
+button:hover { border-color: var(--accent-line); }
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+button:disabled { opacity: 0.5; cursor: default; }
+.primary { border-color: var(--signal); background: var(--signal); color: var(--signal-fg); box-shadow: 0 0 12px var(--signal-soft); }
+.primary:hover:not(:disabled) { border-color: var(--signal); }
+.danger:hover:not(:disabled) { border-color: var(--bad); color: var(--bad); }
+
+main { max-width: 760px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+section { display: flex; flex-direction: column; gap: 10px; }
+header, .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+h1 { font-size: 16px; margin: 0; }
+h2 { font-size: 14px; margin: 12px 0 0; margin-right: auto; text-transform: uppercase; letter-spacing: 0.06em; }
+p { margin: 0; }
+.dim { color: var(--text-dim); }
+.small { font-size: 12px; }
+.grow { margin-right: auto; }
+
+.notice { border: 1px solid var(--line); border-left-width: 3px; border-radius: 6px; padding: 8px 12px; background: var(--bg-raised); }
+.notice.warn { border-color: var(--signal); background: var(--signal-soft); }
+.notice.ok { border-color: var(--ok); }
+.notice.err { border-color: var(--bad); color: var(--bad); }
+
+.card { border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--bg-raised); display: flex; flex-direction: column; gap: 6px; }
+.name { font-weight: 700; }
+.badge { font-size: 12px; border: 1px solid; border-radius: 999px; padding: 0 8px; text-transform: uppercase; letter-spacing: 0.06em; }
+.badge.running { color: var(--accent); border-color: var(--accent-line); background: var(--accent-soft); }
+.badge.running::after { content: "."; display: inline-block; width: 1.5em; text-align: left; animation: dots 1.2s steps(1) infinite; }
+.badge.done { color: var(--ok); border-color: var(--ok); }
+.badge.failed { color: var(--bad); border-color: var(--bad); }
+.badge.cancelled { color: var(--text-dim); border-color: var(--line); }
+@keyframes dots { 0% { content: "."; } 33% { content: ".."; } 66% { content: "..."; } }
+@media (prefers-reduced-motion: reduce) { .badge.running::after { animation: none; content: "..."; } }
+.chip { font-size: 12px; border: 1px solid var(--line); border-radius: 6px; padding: 0 6px; color: var(--signal); }
+.chip.none { color: var(--text-dim); }
+
+button.task {
+  text-align: left; text-transform: none; letter-spacing: 0; background: none; border: 0; padding: 0;
+  color: var(--text); white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+button.task.open { display: block; overflow: visible; }
+button.task:hover { color: var(--accent); }
+.error { color: var(--bad); font-size: 13px; white-space: pre-wrap; }
+
+.transcript { border-top: 1px solid var(--line); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; max-height: 420px; overflow-y: auto; }
+.msg { white-space: pre-wrap; }
+.msg.user { background: var(--user-bg); border-left: 2px solid var(--accent); padding: 4px 8px; border-radius: 4px; }
+.msg.tool { color: var(--text-dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+form { gap: 10px; }
+label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.06em; }
+input, textarea, select {
+  background: var(--bg-input); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px;
+  width: 100%; text-transform: none; letter-spacing: 0; font-size: 14px;
+}
+input[readonly] { opacity: 0.6; }
+textarea { resize: vertical; min-height: 8em; }
+.limits { display: flex; gap: 12px; flex-wrap: wrap; }
+.limits label { flex: 1 1 200px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Subagents</h1>
+  </header>
+  <p class="dim">The main agent starts subagents to do tasks in parallel. Each runs as a hidden chat. Limits are set below.</p>
+  <div class="notice warn"><b>Warning:</b> A subagent runs tools in the chosen folder exactly like the main agent: it can read, write and run commands there. Personas can limit its tools.</div>
+  <div id="notice" class="notice" hidden role="status" aria-live="polite"></div>
+
+  <section aria-labelledby="runs-h">
+    <div class="row">
+      <h2 id="runs-h">Runs</h2>
+      <button id="clear" type="button" class="danger">Clear finished</button>
+    </div>
+    <div id="runs" style="display:flex;flex-direction:column;gap:12px"></div>
+  </section>
+
+  <section aria-labelledby="limits-h">
+    <h2 id="limits-h">Limits</h2>
+    <form id="limits" class="card" autocomplete="off">
+      <div class="limits">
+        <label>Max nesting depth (1-3) <input id="l-depth" type="number" min="1" max="3" step="1" required></label>
+        <label>Max parallel subagents per chat (1-16) <input id="l-conc" type="number" min="1" max="16" step="1" required></label>
+      </div>
+      <div class="row">
+        <button type="submit" id="l-save" class="primary" disabled>Save</button>
+        <span id="l-status" class="small" role="status" aria-live="polite"></span>
+      </div>
+    </form>
+  </section>
+
+  <section aria-labelledby="personas-h">
+    <div class="row">
+      <h2 id="personas-h">Personas</h2>
+      <button id="add" type="button" class="primary">Add persona</button>
+    </div>
+    <form id="pform" class="card" hidden autocomplete="off">
+      <label>Name <input id="p-name" required maxlength="40" placeholder="reviewer" spellcheck="false"></label>
+      <label>Instructions <textarea id="p-instr" required maxlength="20000"></textarea></label>
+      <label>Tools rule
+        <select id="p-mode">
+          <option value="all">All tools</option>
+          <option value="allow">Only these</option>
+          <option value="deny">All except these</option>
+        </select>
+      </label>
+      <label id="p-tools-label" hidden>Tool names (comma or space separated) <input id="p-tools" placeholder="read, edit" spellcheck="false"></label>
+      <label>Model (optional) <input id="p-model" spellcheck="false"></label>
+      <label>Provider (optional) <input id="p-provider" spellcheck="false"></label>
+      <div id="p-error" class="notice err" hidden role="alert"></div>
+      <div class="row">
+        <button type="submit" id="p-save" class="primary">Save</button>
+        <button type="button" id="p-cancel">Cancel</button>
+      </div>
+    </form>
+    <div id="personas" style="display:flex;flex-direction:column;gap:12px"></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+
+let status = null;          // last status result
+let fetchedAt = 0;          // performance.now() when status arrived
+let openRuns = new Set();   // runs whose transcript is open
+let openTasks = new Set();  // runs whose task text is expanded
+let transcripts = {};       // run id -> { messages } | { error }
+let editing = null;         // null = form closed, "" = adding, else the persona name
+let polling = false;
+
+async function rpc(payload) {
+  const res = await fetch("/api/ext/subagent/rpc", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(text.trim() || "HTTP " + res.status);
+  return JSON.parse(text);
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function button(label, cls, onclick) {
+  const b = el("button", cls, label);
+  b.type = "button";
+  b.onclick = onclick;
+  return b;
+}
+
+function showNotice(kind, text) {
+  const n = $("notice");
+  n.className = "notice " + kind;
+  n.textContent = text;
+  n.hidden = !text;
+}
+
+function formatElapsed(secs) {
+  secs = Math.max(0, Math.floor(secs));
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  return h ? h + "h " + m + "m" : m ? m + "m " + s + "s" : s + "s";
+}
+
+function elapsedOf(run) {
+  const extra = run.status === "running" ? (performance.now() - fetchedAt) / 1000 : 0;
+  return run.elapsed_secs + extra;
+}
+
+// Applies a status result, rendering only the parts that changed.
+function applyStatus(next) {
+  const prev = status;
+  status = next;
+  fetchedAt = performance.now();
+  const ids = new Set(next.runs.map((r) => r.id));
+  for (const id of Object.keys(transcripts)) if (!ids.has(id)) delete transcripts[id];
+  for (const id of [...openRuns]) if (!ids.has(id)) openRuns.delete(id);
+  const strip = (s) => JSON.stringify(s.runs.map((r) => ({ ...r, elapsed_secs: 0 })));
+  if (!prev || strip(prev) !== strip(next) || next.runs.some((r) => r.status === "running")) renderRuns();
+  if (!prev || JSON.stringify(prev.personas) !== JSON.stringify(next.personas)) renderPersonas();
+  if (!prev) fillLimits();
+}
+
+async function loadTranscript(id) {
+  try {
+    const res = await fetch("/api/messages?session_id=" + encodeURIComponent(id));
+    if (!res.ok) throw new Error((await res.text()).trim() || "HTTP " + res.status);
+    transcripts[id] = { messages: (await res.json()).messages };
+  } catch (e) {
+    transcripts[id] = { error: e.message };
+  }
+}
+
+async function poll() {
+  if (polling) return;
+  polling = true;
+  try {
+    const next = await rpc({ action: "status" });
+    const live = next.runs.filter((r) => openRuns.has(r.id) && (r.status === "running" || !transcripts[r.id]));
+    await Promise.all(live.map((r) => loadTranscript(r.id)));
+    applyStatus(next);
+    if (!$("notice").classList.contains("ok")) showNotice("", "");
+  } catch (e) {
+    showNotice("err", e.message);
+  } finally {
+    polling = false;
+  }
+}
+
+function runCard(run) {
+  const c = el("div", "card");
+  const head = el("div", "row");
+  head.append(el("span", "badge " + run.status, run.status));
+  head.append(el("span", run.persona ? "chip" : "chip none", run.persona || "default agent"));
+  const time = el("span", "dim small grow", formatElapsed(elapsedOf(run)));
+  time.dataset.run = run.id;
+  head.append(time);
+  const open = openRuns.has(run.id);
+  const tb = button("Transcript", "", () => toggleTranscript(run.id));
+  tb.setAttribute("aria-expanded", open);
+  head.append(tb);
+  if (run.status === "running") head.append(button("Cancel", "danger", () => cancelRun(run.id)));
+  c.append(head);
+
+  const task = el("button", "task" + (openTasks.has(run.id) ? " open" : ""), run.task);
+  task.type = "button";
+  task.title = "Show full task";
+  task.onclick = () => {
+    openTasks.has(run.id) ? openTasks.delete(run.id) : openTasks.add(run.id);
+    renderRuns();
+  };
+  c.append(task);
+  if (run.error) c.append(el("div", "error", run.error));
+  if (open) c.append(transcriptView(transcripts[run.id]));
+  return c;
+}
+
+function transcriptView(t) {
+  const box = el("div", "transcript");
+  if (!t) box.append(el("div", "dim small", "Loading..."));
+  else if (t.error) box.append(el("div", "error", t.error));
+  else if (!t.messages.length) box.append(el("div", "dim small", "No messages yet."));
+  else {
+    for (const m of t.messages) {
+      const line = el("div", "msg " + m.role, m.role === "tool" ? "› " + m.content : m.content);
+      if (m.role === "tool") line.title = m.content;
+      box.append(line);
+    }
+  }
+  return box;
+}
+
+function renderRuns() {
+  const list = $("runs");
+  const keep = [...list.querySelectorAll(".transcript")].map((t) => t.scrollTop);
+  list.replaceChildren();
+  if (!status.runs.length) {
+    list.append(el("div", "card dim", "No subagents yet. When the main agent delegates a task it shows up here."));
+  }
+  for (const run of status.runs) list.append(runCard(run));
+  list.querySelectorAll(".transcript").forEach((t, i) => { t.scrollTop = keep[i] || 0; });
+  $("clear").disabled = !status.runs.some((r) => r.status !== "running");
+}
+
+function tickElapsed() {
+  if (!status) return;
+  for (const run of status.runs) {
+    if (run.status !== "running") continue;
+    const t = document.querySelector('[data-run="' + CSS.escape(run.id) + '"]');
+    if (t) t.textContent = formatElapsed(elapsedOf(run));
+  }
+}
+
+async function toggleTranscript(id) {
+  if (openRuns.has(id)) openRuns.delete(id);
+  else {
+    openRuns.add(id);
+    renderRuns();
+    await loadTranscript(id);
+  }
+  renderRuns();
+}
+
+async function cancelRun(id) {
+  try {
+    const res = await fetch("/api/chat/cancel?session_id=" + encodeURIComponent(id), { method: "POST" });
+    if (!res.ok) throw new Error((await res.text()).trim() || "HTTP " + res.status);
+  } catch (e) {
+    await poll();
+    showNotice("err", e.message);
+    return;
+  }
+  await poll();
+}
+
+async function clearFinished() {
+  if (!window.confirm("Delete the chats of all finished subagent runs?")) return;
+  try {
+    applyStatus(await rpc({ action: "clear_finished" }));
+    showNotice("ok", "Finished runs cleared.");
+  } catch (e) {
+    showNotice("err", e.message);
+  }
+}
+
+// Limits
+
+function limitsDirty() {
+  const c = status.config;
+  return $("l-depth").value !== String(c.max_depth) || $("l-conc").value !== String(c.max_concurrent);
+}
+
+function fillLimits() {
+  $("l-depth").value = status.config.max_depth;
+  $("l-conc").value = status.config.max_concurrent;
+  $("l-save").disabled = true;
+}
+
+function limitsChanged() {
+  $("l-save").disabled = !limitsDirty();
+  $("l-status").textContent = limitsDirty() ? "Unsaved changes." : "";
+  $("l-status").className = "small dim";
+}
+
+async function saveLimits(ev) {
+  ev.preventDefault();
+  const out = $("l-status");
+  $("l-save").disabled = true;
+  try {
+    const next = await rpc({ action: "save_config", max_depth: Number($("l-depth").value), max_concurrent: Number($("l-conc").value) });
+    applyStatus(next);
+    fillLimits();
+    out.textContent = "Saved.";
+    out.className = "small";
+    out.style.color = "var(--ok)";
+  } catch (e) {
+    out.textContent = e.message;
+    out.className = "small";
+    out.style.color = "var(--bad)";
+    $("l-save").disabled = false;
+  }
+}
+
+// Personas
+
+function toolsSummary(tools) {
+  if (!tools) return "tools: all";
+  if (tools.allow) return "tools: only " + tools.allow.join(", ");
+  return "tools: all except " + tools.deny.join(", ");
+}
+
+function personaCard(p) {
+  const c = el("div", "card");
+  const head = el("div", "row");
+  head.append(el("span", "name grow", p.name));
+  head.append(button("Edit", "", () => openForm(p.name)));
+  head.append(button("Remove", "danger", () => removePersona(p.name)));
+  c.append(head);
+  c.append(el("div", "dim", p.instructions.split("\n")[0]));
+  const meta = [toolsSummary(p.tools)];
+  if (p.model) meta.push("model: " + p.model);
+  if (p.provider) meta.push("provider: " + p.provider);
+  c.append(el("div", "dim small", meta.join(" · ")));
+  return c;
+}
+
+function renderPersonas() {
+  const list = $("personas");
+  list.replaceChildren();
+  if (!status.personas.length && editing === null) {
+    list.append(el("div", "card dim", "No personas. Without one, a subagent gets the default agent instructions."));
+  }
+  for (const p of status.personas) list.append(personaCard(p));
+}
+
+function syncToolsField() {
+  $("p-tools-label").hidden = $("p-mode").value === "all";
+}
+
+function openForm(name) {
+  const p = status.personas.find((x) => x.name === name);
+  editing = name;
+  $("p-name").value = p ? p.name : "";
+  $("p-name").readOnly = !!p;
+  $("p-instr").value = p ? p.instructions : "";
+  const tools = p && p.tools;
+  $("p-mode").value = tools ? (tools.allow ? "allow" : "deny") : "all";
+  $("p-tools").value = tools ? (tools.allow || tools.deny).join(", ") : "";
+  $("p-model").value = (p && p.model) || "";
+  $("p-provider").value = (p && p.provider) || "";
+  syncToolsField();
+  $("p-error").hidden = true;
+  $("pform").hidden = false;
+  $("add").hidden = true;
+  renderPersonas();
+  $(p ? "p-instr" : "p-name").focus();
+}
+
+function closeForm() {
+  editing = null;
+  $("pform").hidden = true;
+  $("add").hidden = false;
+  renderPersonas();
+}
+
+function readPersona() {
+  const p = { name: $("p-name").value.trim(), instructions: $("p-instr").value };
+  const mode = $("p-mode").value;
+  if (mode !== "all") p.tools = { [mode]: $("p-tools").value.split(/[,\s]+/).filter(Boolean) };
+  const model = $("p-model").value.trim();
+  const provider = $("p-provider").value.trim();
+  if (model) p.model = model;
+  if (provider) p.provider = provider;
+  return p;
+}
+
+// Saves the whole persona list.
+async function savePersonas(list) {
+  applyStatus(await rpc({ action: "save_personas", personas: list }));
+}
+
+async function submitPersona(ev) {
+  ev.preventDefault();
+  $("p-error").hidden = true;
+  const p = readPersona();
+  const list = editing ? status.personas.map((x) => (x.name === editing ? p : x)) : [...status.personas, p];
+  $("p-save").disabled = true;
+  try {
+    await savePersonas(list);
+    closeForm();
+  } catch (e) {
+    $("p-error").textContent = e.message;
+    $("p-error").hidden = false;
+  } finally {
+    $("p-save").disabled = false;
+  }
+}
+
+async function removePersona(name) {
+  if (!window.confirm('Remove persona "' + name + '"?')) return;
+  try {
+    await savePersonas(status.personas.filter((x) => x.name !== name));
+    showNotice("", "");
+  } catch (e) {
+    showNotice("err", e.message);
+  }
+}
+
+$("clear").onclick = clearFinished;
+$("limits").oninput = limitsChanged;
+$("limits").onsubmit = saveLimits;
+$("add").onclick = () => openForm("");
+$("p-cancel").onclick = closeForm;
+$("p-mode").onchange = syncToolsField;
+$("pform").onsubmit = submitPersona;
+document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+setInterval(() => { if (!document.hidden) poll(); }, 3000);
+setInterval(tickElapsed, 1000);
+poll();
+</script>
+</body>
+</html>
