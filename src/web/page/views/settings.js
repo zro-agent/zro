@@ -302,18 +302,8 @@ const zroSettings = (() => {
       urlField.hidden = kind.base_url === "fixed";
       urlInput.required = kind.base_url === "required";
       urlInput.placeholder = kind.base_url_default || "https://api.example.com/v1";
-      $("url-hint").textContent =
-        kind.base_url === "required" ? "Required." : kind.base_url_default ? `Optional, default ${kind.base_url_default}.` : "Optional.";
       keyField.hidden = kind.auth !== "api_key";
-      $("provider-oauth-note").hidden = kind.auth !== "oauth";
-      $("kind-hint").textContent = kind.hint ?? "";
-      $("key-hint").textContent = saved
-        ? saved.api_key
-          ? `Saved key ${saved.api_key}. Leave blank to keep it.`
-          : "No key saved yet."
-        : kind.id === DEFAULT_KIND.id
-          ? "Optional for local endpoints."
-          : "From your account with this provider.";
+      $("key-hint").textContent = saved?.api_key ? `Saved key ${saved.api_key}. Leave blank to keep it.` : "";
       $("provider-fetch").hidden = !kind.can_list_models;
       modelHint.textContent = "";
     }
@@ -584,7 +574,7 @@ const zroSettings = (() => {
 
     function showFolders(next) {
       folders = next;
-      fillList($("workspace-saved"), folders.workspaces.map(savedRow), "No folders yet. Add one with the button above.");
+      fillList($("workspace-saved"), folders.workspaces.map(savedRow), "No folders");
       addButton.disabled = !browsing || folders.workspaces.includes(browsing);
     }
 
@@ -719,18 +709,17 @@ const zroSettings = (() => {
       const name = document.createElement("strong");
       name.textContent = plugin.name;
       const hooks = plugin.hooks.map((hook) => badge(hook, "", true));
-      if (!hooks.length) hooks.push(Object.assign(document.createElement("span"), { textContent: "no hooks", className: "hint" }));
       head.append(name, ...hooks, ...(plugin.pages ?? []).map(pageLink));
       const own = document.createElement("ul");
       own.className = "list";
-      fillList(own, toolList.filter((tool) => tool.source === plugin.name).map(toolRow), "no tools");
+      fillList(own, toolList.filter((tool) => tool.source === plugin.name).map(toolRow), "No tools");
       item.append(head, own);
       return item;
     }
 
     function showTools(toolList, loaded) {
       fillList($("builtin-list"), toolList.filter((tool) => tool.source === "built-in").map(toolRow), "No built-in tools.");
-      const empty = "No plugins installed. See public/docs/building-extensions.md to write one.";
+      const empty = "No plugins";
       fillList($("plugin-list"), loaded.plugins.map((plugin) => pluginCard(plugin, toolList)), empty);
     }
 

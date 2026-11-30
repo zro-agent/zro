@@ -3,7 +3,6 @@
     <h2>Providers</h2>
     <button type="button" id="provider-add" class="primary">Add provider</button>
   </div>
-  <p class="hint">The model providers you can chat with: any OpenAI-compatible endpoint, a hosted API, a local server, or a subscription you sign in to. New chats start on the default one. Open a provider's Models to choose which of its models the chat picker offers; a chat keeps its own model even when it is hidden.</p>
 
   <form class="subform" id="provider-form" autocomplete="off" hidden>
     <h3 id="provider-form-title"></h3>
@@ -16,13 +15,11 @@
     <div class="field">
       <span id="provider-kind-label">Kind</span>
       <div id="provider-kind"></div>
-      <span id="kind-hint" class="hint"></span>
     </div>
 
     <div class="field" id="provider-url-field">
       <label for="provider-url">Endpoint</label>
-      <input id="provider-url" type="url" aria-describedby="url-hint" />
-      <span id="url-hint" class="hint"></span>
+      <input id="provider-url" type="url" />
     </div>
 
     <div class="field" id="provider-key-field">
@@ -33,8 +30,6 @@
       </div>
       <span id="key-hint" class="hint"></span>
     </div>
-
-    <p id="provider-oauth-note" class="hint" hidden>Sign in with your subscription after adding.</p>
 
     <div class="row" id="provider-fetch">
       <button type="button" id="refresh-models">Fetch models</button>

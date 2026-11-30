@@ -149,10 +149,6 @@ pub(super) struct ToolScope {
 
 /// Every tool agents can use: the built-ins, the two that find deferred tools, then each plugin's.
 pub(super) async fn get_tools(State(state): State<AppState>) -> Json<Vec<ToolScope>> {
-    let workspace = state.chat_manager.default_workspace().await;
-    let reach = workspace
-        .as_ref()
-        .map_or("no folder chosen yet".to_string(), |w| w.root().to_string_lossy().to_string());
     let plugin_tools = state.chat_manager.extensions().await.declared();
     let built_in = crate::backend::tools::ToolSet::specs()
         .into_iter()
@@ -160,14 +156,14 @@ pub(super) async fn get_tools(State(state): State<AppState>) -> Json<Vec<ToolSco
         .filter(|spec| !plugin_tools.iter().any(|(_, tool)| !tool.deferred && tool.name == spec.name))
         .map(|spec| ToolScope {
             name: spec.name.to_string(),
-            description: format!("{} Scope: {reach}.", spec.description),
+            description: spec.description.to_string(),
             source: "built-in".to_string(),
             deferred: false,
         });
     // These two stand in for deferred tools and only reach the model while a plugin has some.
     let search = [(TOOL_SEARCH, TOOL_SEARCH_ABOUT), (USE_TOOL, USE_TOOL_ABOUT)].map(|(name, about)| ToolScope {
         name: name.to_string(),
-        description: format!("{about} Offered only while a plugin has deferred tools."),
+        description: about.to_string(),
         source: "built-in".to_string(),
         deferred: false,
     });
