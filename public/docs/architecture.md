@@ -82,7 +82,7 @@ sequenceDiagram
     U->>M: zrocore
     M->>M: read --daemon flag
     alt --daemon
-        M->>S: Store::open(~/.zrocore/data.db)
+        M->>S: Store::open(~/.zroagent/data.db)
         M->>M: AppConfig::load(store)
         M->>M: reopen the default workspace
         M->>W: create_router(AppState)
@@ -265,7 +265,7 @@ flowchart TD
 | `/api/providers` | GET · POST | providers, keys masked, with `auth` and (sign-in kinds) `signed_in` / add one, optional `kind` | `AppConfig.providers` |
 | `/api/providers/:id` | PUT · DELETE | change (the kind never does) · remove (the last stays; a sign-in goes with it) | `AppConfig.providers` |
 | `/api/provider-kinds` | GET | every kind: `[{id, label, auth, base_url, base_url_required, base_url_default, can_list_models, hint}]` | `provider::KINDS` |
-| `/api/providers/:id/login` | POST · GET · DELETE | start a device-code sign-in (`{state: pending, verification_uri, user_code}`) / its state (`signed_out`, `pending`, `signed_in`, `failed` + `error`) / cancel and delete the stored sign-in; `400` unless the kind is `oauth` | `auth::LOGINS`, `~/.zrocore/auth/` |
+| `/api/providers/:id/login` | POST · GET · DELETE | start a device-code sign-in (`{state: pending, verification_uri, user_code}`) / its state (`signed_out`, `pending`, `signed_in`, `failed` + `error`) / cancel and delete the stored sign-in; `400` unless the kind is `oauth` | `auth::LOGINS`, `~/.zroagent/auth/` |
 | `/api/providers/:id/default` | POST | new chats start on this one | first in the list |
 | `/api/config` | GET · POST | the model new chats start with | `AppConfig.model` |
 | `/api/agent` | GET · PUT | agent settings | `AppConfig.main_agent` |
@@ -288,7 +288,7 @@ OpenAI-compatible server), and whether it can list models; `ProviderConfig::mode
 load unchanged) speaks Chat Completions; the other kinds use the route rig-core picks. A
 kind that cannot be built returns a model that fails each turn with the reason. The
 `chatgpt` and `copilot` kinds store no key: `backend/auth.rs` runs rig-core's device-code
-sign-in in a background task, keeps the tokens in `~/.zrocore/auth/<provider id>/` (files
+sign-in in a background task, keeps the tokens in `~/.zroagent/auth/<provider id>/` (files
 0600, rig's `FileTokenStore`), and wraps the HTTP client so each request carries the current
 token, refreshed when expired. A turn on a signed-out provider fails asking for a sign-in.
 
@@ -317,12 +317,15 @@ survive restarts, and apply on top of the global agent settings every turn; the 
 filters `tool_search` / `use_tool`. `extensions.md` §2.8.
 
 **Bundled plugin.** At startup `build_app` calls `backend/bundled.rs`, which installs the
-MCP client plugin into `~/.zrocore/extensions/mcp/` before plugins load: it refreshes its
-page and writes the `zro-mcp` program as the `plugin` file (its own crate in `bundled/mcp/`; `build.rs`
-compiles it separately and zrocore embeds the program and its `web/` folder, so the core never
-links its code). It starts no MCP servers by default;
-the user configures them. MCP therefore lives only in that plugin, outside the core
-process. Details in `extensions.md` §7.
+MCP client plugin and the Subagents plugin into `~/.zroagent/extensions/mcp/` and
+`~/.zroagent/extensions/subagent/` before plugins load: it refreshes each page and writes
+the program (`zro-mcp`, `zro-subagent`) as the `plugin` file (each its own crate under
+`modules/`; `build.rs`
+compiles them separately and zrocore embeds the programs and their `web/` folders, so the
+core never links their code). No MCP servers are configured by default; the user adds them.
+MCP therefore lives only in its plugin, outside the core process, and subagents are
+ordinary hidden chats driven through the app's own HTTP API. Details in `extensions.md` §7
+and §8.
 
 **Who may call the API.** The agent runs shell commands, so `web/guard.rs` rejects any
 request whose `Host` is not this machine (`localhost`, `127.0.0.1`, `[::1]`, or a
@@ -334,7 +337,7 @@ reach the port themselves; on a tailnet, Tailscale's own access rules are the lo
 
 ```mermaid
 flowchart LR
-    subgraph disk["~/.zrocore/"]
+    subgraph disk["~/.zroagent/"]
         DB[("data.db<br/>sessions · messages · settings")]
         PID["daemon.pid"]
         LOG["daemon.log"]

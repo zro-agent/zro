@@ -1,7 +1,7 @@
 //! Sign-in for the subscription providers (ChatGPT, GitHub Copilot).
 //!
 //! rig-core owns the OAuth device-code flows, the token refresh and the token store; this
-//! file wires them to the app. Tokens live in `~/.zrocore/auth/<provider id>/<vendor>.json`
+//! file wires them to the app. Tokens live in `~/.zroagent/auth/<provider id>/<vendor>.json`
 //! (rig's `FileTokenStore`: files 0600, directories 0700) and are read lazily, when a request
 //! needs one. A sign-in runs in a background task (`Logins`), so no HTTP handler waits for a
 //! person to finish authorizing in their browser. Only the device-code flow is offered: the

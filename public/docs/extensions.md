@@ -14,8 +14,8 @@ processes, hands Rig one `DynamicTool` per declared tool, and hands Rig one
 
 ```mermaid
 flowchart LR
-    S[startup or /reload] --> U1["~/.zrocore/extensions/*/"]
-    S --> U2["./.zrocore/extensions/*/"]
+    S[startup or /reload] --> U1["~/.zroagent/extensions/*/"]
+    S --> U2["./.zroagent/extensions/*/"]
     U1 --> D{which file?}
     U2 --> D
     D -->|plugin.py| PY["python3 plugin.py"]
@@ -28,8 +28,8 @@ flowchart LR
 - Self-contained in a single `src/backend/extensions.rs` module.
 - Uses `tokio::process::Command` and `serde_json`. No `rmcp`, no plugin crates (MCP lives in the bundled plugin, §7).
 - Scanned on startup and on `/reload`:
-  - `~/.zrocore/extensions/*/` (user installs)
-  - `./.zrocore/extensions/*/` (per project)
+  - `~/.zroagent/extensions/*/` (user installs)
+  - `./.zroagent/extensions/*/` (per project)
 - A project plugin wins over a user plugin of the same name: project folders are
   scanned first and the later duplicate folder is skipped.
 - No manifest file. The first matching entry in a folder decides how to run it:
@@ -340,26 +340,27 @@ stateDiagram-v2
 
 `building-extensions.md` holds complete, tested recipes: a tool (§5.1), a guard that blocks
 `git push --force` (§5.2), turn hooks, deferred tools, pages, `rpc` and a plugin that reads its chat's `context` (§5.9). Copy a recipe into
-`~/.zrocore/extensions/<name>/`, hit *Reload plugins*, and it is live.
+`~/.zroagent/extensions/<name>/`, hit *Reload plugins*, and it is live.
 
-The one bundled plugin (§7, `bundled/mcp/`) is a larger real-world example that uses
-deferred tools, a page and `rpc` together.
+The two bundled plugins (§7 `modules/mcp/`, §8 `modules/subagent/`) are larger real-world
+examples: MCP uses deferred tools, a page and `rpc` together; Subagents uses the chat
+`context`, the app's API (`ZRO_API_URL`), per-chat overrides and the `turn_cancelled` hook.
 
 The contract is small on purpose: read a line, match `type`, write a line. A plugin that
 needs more than that is doing something the core should own.
 
 ## 7. Bundled plugin: MCP
 
-zrocore ships one plugin, an MCP client. MCP lives only here, in a second binary
-`zro-mcp` (its own crate in `bundled/mcp/`; `build.rs` compiles it separately and embeds the
+zrocore ships two plugins (this one and §8). This one is an MCP client. MCP lives only here, in a second binary
+`zro-mcp` (its own crate in `modules/mcp/`; `build.rs` compiles it separately and embeds the
 program in `zrocore`); the core process contains no MCP code.
 
 - **Install.** At every startup, before plugins load, `backend/bundled.rs` installs it
-  into `~/.zrocore/extensions/mcp/`: it refreshes `web/index.html` (embedded from
-  `bundled/mcp/web/`) and writes the embedded `zro-mcp` program as the folder's `plugin` file. It never touches `servers.json`. If `zro-mcp` is not beside
+  into `~/.zroagent/extensions/mcp/`: it refreshes `web/index.html` (embedded from
+  `modules/mcp/web/`) and writes the embedded `zro-mcp` program as the folder's `plugin` file. It never touches `servers.json`. If `zro-mcp` is not beside
   `zrocore`, it logs a warning and skips. A folder named `mcp` that has someone else's
   plugin file (not our symlink) is never overwritten.
-- **No servers by default.** Servers are listed in `~/.zrocore/extensions/mcp/servers.json`,
+- **No servers by default.** Servers are listed in `~/.zroagent/extensions/mcp/servers.json`,
   `{"servers":[{"name":"...","command":"...","args":[],"env":{}}]}`, or edited on its page
   (sidebar entry *MCP*, `/ext/mcp/index.html`), which saves through `rpc`
   (`{"action":"status"}` and `{"action":"save","servers":[...]}`). A `name` is 1-40
@@ -374,7 +375,36 @@ program in `zrocore`); the core process contains no MCP code.
 - **Security.** An MCP server is an arbitrary program run with your permissions. None is
   configured by default, and the page warns about it. Add only servers you trust.
 
-## 8. Out of scope
+## 8. Bundled plugin: Subagents
+
+The second plugin lets the agent delegate work. Its program is `zro-subagent` (own crate in
+`modules/subagent/`, built and embedded like `zro-mcp`) and it installs into
+`~/.zroagent/extensions/subagent/` the same way as §7. It never touches `config.json` or
+`personas.json`.
+
+- **A subagent is a hidden child chat.** The plugin creates it with `POST /api/session`
+  (`hidden: true`, `parent: <calling chat>`, plus `instructions`, `tools`, `provider`, `model`
+  from a persona; §2.8), sets its folder with `PATCH /api/sessions/<id>`, starts it with
+  `POST /api/chat` and follows it over `/api/chat/stream`, reconnecting on drops (5 failures in
+  a row marks the run failed). Hidden chats are only listed with `GET /api/sessions?all=1`.
+- **Tools** (all non-deferred, `init` declares `"timeout": 120`): `subagent_start`
+  (`task`, optional `persona`, `model`, `folder`; returns the id at once),
+  `subagent_result` (`id`, optional `wait_seconds` up to 100), `subagent_cancel` and
+  `subagent_list` (the runs started from the calling chat).
+- **Limits** in `config.json`: `max_depth` (1-3, default 1: a subagent cannot start
+  subagents) and `max_concurrent` (1-16, default 4, per calling chat). Depth is taken from the
+  caller's `context` (`parent` set means at least 1).
+- **Personas** in `personas.json`: `[{"name","instructions","tools":{"allow":[...]}|{"deny":[...]},"model","provider"}]`.
+  A `name` is 1-40 lowercase letters, digits, `-` or `_`; instructions are 1-20000 characters.
+- **Cancelling.** The plugin subscribes to `turn_cancelled`: stopping a chat's turn cancels
+  its running subagents.
+- **Page and `rpc`** (`/ext/subagent/index.html`): `status`, `save_personas`, `save_config`
+  and `clear_finished` (deletes finished child chats). Runs are kept in memory only: a reload
+  of plugins forgets them (the child chats stay).
+- **Security.** A subagent runs tools in its folder with the same permissions as the main
+  agent. Personas can narrow its tools; nothing widens them.
+
+## 9. Out of scope
 
 - HTTP routes of a plugin's own (pages are static files; they call the app's API).
 - Binary protocols, streaming partial tool output.

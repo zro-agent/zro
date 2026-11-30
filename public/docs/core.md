@@ -7,7 +7,7 @@ If a change needs edits on both sides of that door, change the contract here fir
 ## 1. Shape
 
 - Rust, using `rig-core` / `rig-agent`.
-- Minimal: no MCP (`rmcp`), no plugin framework, no extra abstractions. MCP lives only in the bundled plugin binary `zro-mcp`, never in the `zrocore` process (see `extensions.md` §7).
+- Minimal: no MCP (`rmcp`), no plugin framework, no extra abstractions. MCP lives only in the bundled plugin binary `zro-mcp`, never in the `zrocore` process (see `extensions.md` §7). Subagents are likewise a bundled plugin, `zro-subagent` (§8).
 - Deletion and simplification are always allowed; additions need a reason.
 
 ### Module layout

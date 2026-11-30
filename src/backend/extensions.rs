@@ -333,7 +333,7 @@ fn truncate(reply: &str) -> String {
 /// Every plugin folder, project first so a local plugin wins a name clash.
 fn extension_dirs() -> Vec<PathBuf> {
     let home = crate::backend::config::AppConfig::data_dir().join("extensions");
-    let project = PathBuf::from(".zrocore/extensions");
+    let project = PathBuf::from(".zroagent/extensions");
     vec![project, home]
 }
 

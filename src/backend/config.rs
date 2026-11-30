@@ -152,7 +152,7 @@ impl AppConfig {
 
     pub fn data_dir() -> PathBuf {
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-        PathBuf::from(home).join(".zrocore")
+        PathBuf::from(home).join(".zroagent")
     }
 
     /// Remembers a folder. The first one becomes the default for new chats.

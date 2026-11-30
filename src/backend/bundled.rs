@@ -1,6 +1,6 @@
-//! Plugins that ship inside zrocore. Each lives under `bundled/<name>/` as its own crate
+//! Plugins that ship inside zrocore. Each lives under `modules/<name>/` as its own crate
 //! (see `build.rs`): zrocore embeds its `web/` folder and its compiled program, and puts
-//! both into `~/.zrocore/extensions/<name>/` at startup. A plugin's own settings files are
+//! both into `~/.zroagent/extensions/<name>/` at startup. A plugin's own settings files are
 //! never touched.
 
 use rust_embed::RustEmbed;
@@ -8,11 +8,11 @@ use std::path::Path;
 
 /// Only each plugin's `web/` folder is embedded here; its program comes from `build.rs`.
 #[derive(RustEmbed)]
-#[folder = "bundled/"]
+#[folder = "modules/"]
 #[include = "*/web/*"]
 struct Bundled;
 
-/// Each bundled plugin: its folder under `bundled/` and its program, compiled by `build.rs`.
+/// Each bundled plugin: its folder under `modules/` and its program, compiled by `build.rs`.
 const PLUGINS: [(&str, &[u8]); 2] = [
     ("mcp", include_bytes!(env!("ZRO_MCP_PROGRAM"))),
     ("subagent", include_bytes!(env!("ZRO_SUBAGENT_PROGRAM"))),

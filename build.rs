@@ -1,4 +1,4 @@
-//! Builds the bundled plugins (`bundled/<name>`, each its own crate) so `cargo build` and
+//! Builds the bundled plugins (`modules/<name>`, each its own crate) so `cargo build` and
 //! `cargo run` both produce a zrocore that carries them. The plugins are compiled separately,
 //! in their own target folder under OUT_DIR, and their programs are embedded into zrocore,
 //! which installs them at startup. The core never links against a plugin's code.
@@ -9,7 +9,7 @@ use std::{env, path::PathBuf, process::Command};
 const PLUGINS: [(&str, &str); 2] = [("zro-mcp", "ZRO_MCP_PROGRAM"), ("zro-subagent", "ZRO_SUBAGENT_PROGRAM")];
 
 fn main() {
-    println!("cargo:rerun-if-changed=bundled");
+    println!("cargo:rerun-if-changed=modules");
     println!("cargo:rerun-if-changed=Cargo.lock");
 
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));

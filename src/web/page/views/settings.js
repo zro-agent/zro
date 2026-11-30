@@ -714,7 +714,7 @@ const zroSettings = (() => {
 
     function showTools(toolList, loaded) {
       fillList($("builtin-list"), toolList.filter((tool) => tool.source === "built-in").map(toolRow), "No built-in tools.");
-      const empty = "No plugins installed. See docs/building-extensions.md to write one.";
+      const empty = "No plugins installed. See public/docs/building-extensions.md to write one.";
       fillList($("plugin-list"), loaded.plugins.map((plugin) => pluginCard(plugin, toolList)), empty);
     }
 

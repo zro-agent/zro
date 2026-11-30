@@ -24,8 +24,8 @@ A plugin cannot: add HTTP routes of its own or add model providers. It receives 
 ## 2. Where to put it
 
 ```
-~/.zrocore/extensions/<name>/     # available in every chat
-./.zrocore/extensions/<name>/     # only when zrocore was started in that project folder
+~/.zroagent/extensions/<name>/     # available in every chat
+./.zroagent/extensions/<name>/     # only when zrocore was started in that project folder
 ```
 
 If both have a folder of the same name, the project one wins. The folder name is the fallback plugin name.
@@ -65,7 +65,7 @@ Hard rules, each of which has broken real plugins:
 
 1. **Exactly one reply line per message.** Never zero, never two.
 2. **Flush after every reply.** Python: `flush=True`. Node: `process.stdout.write(JSON.stringify(reply) + "\n")`. Buffered output looks like a hang.
-3. **Only JSON on stdout.** Anything else (debug prints, logs) goes to **stderr**, which lands in `~/.zrocore/daemon.log` and never reaches the model.
+3. **Only JSON on stdout.** Anything else (debug prints, logs) goes to **stderr**, which lands in `~/.zroagent/daemon.log` and never reaches the model.
 4. **Answer in time** or the call fails. `init` gets 30 seconds. Events (hooks) get 10 seconds; a hook timeout counts as `allow`. Tool calls and `rpc` get 10 seconds unless you declare `"timeout": <seconds>` in your `init` reply (clamped to 1..300); a tool timeout is an error to the model, an `rpc` timeout is an HTTP 400 to the page.
 5. **Handle one message at a time.** Calls to one plugin are not concurrent; a concurrent call fails with `plugin is busy`.
 6. **Never crash on a message you don't understand.** Reply `{"action":"allow"}` for unknown message types and events. For `rpc` that reply means "this plugin does not support rpc".
@@ -194,7 +194,7 @@ Deferred tools run through `use_tool` and every hook event carry it too. Read it
 
 ### 5.1 A tool (Python)
 
-`~/.zrocore/extensions/dice/plugin.py`:
+`~/.zroagent/extensions/dice/plugin.py`:
 
 ```python
 import json, random, sys
@@ -226,7 +226,7 @@ for line in sys.stdin:
 
 ### 5.2 A guard (Node)
 
-`~/.zrocore/extensions/no-force-push/plugin.js`. Blocks `git push --force`:
+`~/.zroagent/extensions/no-force-push/plugin.js`. Blocks `git push --force`:
 
 ```js
 const readline = require("readline").createInterface({ input: process.stdin });
@@ -324,7 +324,7 @@ Rules:
 A page is a static file the chat sidebar links to. Declare it in `init` and put the file in `web/` inside the plugin folder.
 
 ```
-~/.zrocore/extensions/plugin-list/
+~/.zroagent/extensions/plugin-list/
   plugin.py
   web/index.html
 ```
@@ -487,6 +487,7 @@ Rules:
    - `parent`: an existing session id (else 400); the new chat sees it as `context.parent`. Use `context.session_id` of the calling chat.
    The answer is `{"session_id":"…"}`. These settings are stored with the chat and survive restarts.
 6. `GET /api/sessions?parent=<id>` lists the chats started by one chat (hidden or not). Hidden chats can still be used by id: `GET /api/messages?session_id=…`, `POST /api/chat`, `DELETE /api/sessions/<id>`. Deleting a parent deletes nothing else.
+7. To follow a child's turn: `PATCH /api/sessions/<id>` with `{"workspace": "/abs/folder"}` sets its folder, `POST /api/chat` with `{"session_id","message"}` starts a turn, `GET /api/chat/stream?session_id=…&from=<n>` streams its events (SSE; 204 when no turn runs; the `done` event ends it), and `POST /api/chat/cancel?session_id=…` stops it. Subscribe to `turn_cancelled` (section 4.4) to stop children when the user stops the parent. The bundled `subagent` plugin (`modules/subagent/`, `extensions.md` §8) is a complete example of all this.
 
 ## 6. Test it before installing
 
@@ -510,8 +511,8 @@ printf '%s\n' '{"type":"init"}' \
 
 Then install it and check:
 
-1. Copy the folder to `~/.zrocore/extensions/`.
-2. **Settings → Plugins → Reload.** The plugin appears with its tools and hooks. If it doesn't, read `~/.zrocore/daemon.log`; skipped plugins are logged with the reason.
+1. Copy the folder to `~/.zroagent/extensions/`.
+2. **Settings → Plugins → Reload.** The plugin appears with its tools and hooks. If it doesn't, read `~/.zroagent/daemon.log`; skipped plugins are logged with the reason.
 3. Ask the model to use the tool, or trigger the hook, and watch the chat.
 
 ## 7. Checklist before you say it works
