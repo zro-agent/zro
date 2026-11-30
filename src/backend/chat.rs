@@ -1,5 +1,5 @@
 use crate::backend::agent::{AgentSettings, MainAgent, ToolCallRecord};
-use crate::backend::extensions::Extensions;
+use crate::backend::extensions::{Extensions, SessionContext};
 use crate::backend::provider::ProviderConfig;
 use crate::backend::store::{Store, StoredSession};
 use crate::backend::turn::{Busy, Turn};
@@ -191,8 +191,20 @@ impl ChatSession {
             &self.settings,
             self.workspace.as_ref(),
             self.cancel.clone(),
-            extensions,
+            // Plugins called from this agent are told which chat is calling.
+            &extensions.for_session(&self.context()),
         );
+    }
+
+    /// What plugins are told about this chat.
+    pub fn context(&self) -> SessionContext {
+        SessionContext {
+            session_id: self.id.clone(),
+            workspace: self.workspace.as_ref().and_then(|w| w.root().to_str()).map(str::to_string),
+            model: self.model_name.clone(),
+            provider: self.provider.id.clone(),
+            parent: None,
+        }
     }
 
     pub fn get_messages(&self) -> &[ChatMessage] {
@@ -436,7 +448,7 @@ impl ChatManager {
                 .await;
             // Save and unlist together.
             let mut turns = manager.turns.lock().await;
-            // The reply, when the turn ran clean to the end and was saved.
+            // The reply and chat context, when the turn ran clean to the end and was saved.
             let mut finished = None;
             match ran {
                 Ok((reply, calls, error)) => {
@@ -445,7 +457,7 @@ impl ChatManager {
                     let saved = session.finish_stream(&content, &reply, &calls, cancelled);
                     match error.or_else(|| saved.err().map(|e| e.to_string())) {
                         Some(error) => turn.push("error", json!(error)),
-                        None if !cancelled => finished = Some(reply),
+                        None if !cancelled => finished = Some((reply, session.context())),
                         None => {}
                     }
                 }
@@ -455,8 +467,8 @@ impl ChatManager {
             drop(turns);
             turn.push("done", json!(null));
             // Plugins hear about it last, so a slow one never holds up the reply.
-            if let Some(reply) = finished {
-                manager.extensions().await.after_turn(&content, &reply).await;
+            if let Some((reply, context)) = finished {
+                manager.extensions().await.for_session(&context).after_turn(&content, &reply).await;
             }
         });
         Ok(())
@@ -475,14 +487,25 @@ impl ChatManager {
         settings: &AgentSettings,
     ) -> Result<(String, Vec<ToolCallRecord>, Option<String>)> {
         let extensions = self.extensions().await;
-        // Plugins may rewrite the message for the model; history keeps what the user typed.
-        let prompt = extensions.before_turn(content).await.map_err(|reason| anyhow!(reason))?;
-        let (mut deltas, mut made) = {
+        // Settle provider, settings and model first, so plugins hear which ones this turn uses.
+        let context = {
             let mut session = session.lock().await;
             let provider = pick_provider(providers, provider_id, &session.provider.id)?;
             session.apply_settings(provider, settings, &extensions);
-            session.send_message_stream(&prompt, model_name, &extensions).await?
+            session.select_model(model_name, &extensions);
+            session.context()
         };
+        // Plugins may rewrite the message for the model; history keeps what the user typed.
+        let prompt = extensions
+            .for_session(&context)
+            .before_turn(content)
+            .await
+            .map_err(|reason| anyhow!(reason))?;
+        let (mut deltas, mut made) = session
+            .lock()
+            .await
+            .send_message_stream(&prompt, model_name, &extensions)
+            .await?;
         let (mut reply, mut calls, mut error) = (String::new(), Vec::new(), None);
         loop {
             // A call is announced the moment it is made, ahead of any text that follows.
