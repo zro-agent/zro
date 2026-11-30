@@ -171,7 +171,8 @@ Facts worth holding on to:
    draws the same thing the first client saw. The turn is saved and unlisted under one
    lock, so a reader sees it running *or* stored, never both and never neither.
 4. **Cancelling sets a flag** checked between fragments; the stream is dropped and the
-   turn is saved with the question only.
+   turn is saved with the question only. Plugins that subscribed get `turn_cancelled` once
+   (also when the chat is deleted mid-turn), without making the cancel request wait.
 5. **The agent is rebuilt, not kept.** Settings, model or folder changes build a
    fresh `MainAgent`; history is replayed from the store, so nothing is lost.
 6. **Keep-alive comments** go out every 15s, so a quiet stretch (a long tool run)
@@ -254,13 +255,13 @@ flowchart TD
 | Route | Verb | Handler | Backed by |
 |---|---|---|---|
 | `/` · `/assets/*` | GET | the browser app | embedded in release builds, read from `src/web/page/` in debug; `no-cache` |
-| `/api/sessions` | GET | `list_sessions` | store + live sessions |
-| `/api/session` | POST | `create_session` | ChatManager |
-| `/api/sessions/:id` | PATCH · DELETE | rename, set this chat's folder / delete | ChatManager |
+| `/api/sessions` | GET | `list_sessions` | store + live sessions; hidden chats left out unless `?all=1`, `?parent=<id>` lists only that chat's children (hidden or not); summaries carry `model`, `provider`, `parent`, `hidden` |
+| `/api/session` | POST | `create_session` | ChatManager; optional `model`, `provider` and per-chat `instructions` (1..20,000 chars, replaces the agent's for this chat), `tools` (`{"allow":[..]}` or `{"deny":[..]}`), `hidden` (bool), `parent` (existing session id); bad values are `400` |
+| `/api/sessions/:id` | PATCH · DELETE | rename, set this chat's folder / delete (works on hidden chats; deleting a parent deletes nothing else) | ChatManager |
 | `/api/messages` | GET | `get_messages` | `{messages, running}` |
 | `/api/chat` | POST | `chat_handler` | starts a turn (`provider`, `model` per request), `202` or `409` |
 | `/api/chat/stream` | GET | `chat_stream_handler` | follows the running turn, SSE; `204` if none |
-| `/api/chat/cancel` | POST | `chat_cancel_handler` | cancel flag |
+| `/api/chat/cancel` | POST | `chat_cancel_handler` | cancel flag; tells plugins `turn_cancelled` once |
 | `/api/providers` | GET · POST | providers, keys masked, with `auth` and (sign-in kinds) `signed_in` / add one, optional `kind` | `AppConfig.providers` |
 | `/api/providers/:id` | PUT · DELETE | change (the kind never does) · remove (the last stays; a sign-in goes with it) | `AppConfig.providers` |
 | `/api/provider-kinds` | GET | every kind: `[{id, label, auth, base_url, base_url_required, base_url_default, can_list_models, hint}]` | `provider::KINDS` |
@@ -301,6 +302,19 @@ one in an iframe on `/ext/<plugin>/<path>`. They are static files and run in the
 origin, so they have the same access as the app, including the API that starts turns:
 a plugin needs the same trust as any installed plugin. A page reaches its own plugin
 through `rpc` (`extensions.md` §2.6); the model and the hooks never see it.
+
+**Chat context and the API for plugins.** Every `tool` and `event` message carries a
+`context` (`session_id`, `workspace`, `model`, `provider`, `parent`), built per chat when its
+agent is rebuilt (`Extensions::for_session`); `init` and `rpc` have none. Each plugin process
+also gets `ZRO_API_URL` (`http://127.0.0.1:<port>`, `PORT` or 20099), so a plugin can call the
+routes above (same guard; a client without an `Origin` header and a local `Host` passes) with
+the trust of a plugin page. `extensions.md` §2.7.
+
+**Per-chat overrides.** `POST /api/session` can give a chat its own instructions, tool
+allow/deny list, `hidden` flag and `parent`. They live in the `sessions` table (columns
+`instructions`, `tools`, `hidden`, `parent`, added once to older databases like `provider`),
+survive restarts, and apply on top of the global agent settings every turn; the tool list also
+filters `tool_search` / `use_tool`. `extensions.md` §2.8.
 
 **Bundled plugin.** At startup `build_app` calls `backend/bundled.rs`, which installs the
 MCP client plugin into `~/.zrocore/extensions/mcp/` before plugins load: it refreshes its

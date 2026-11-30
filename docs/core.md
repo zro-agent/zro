@@ -126,7 +126,7 @@ flowchart LR
    place the two sources are merged.
 2. **A hook slot.** Exactly one `ExtensionHook` is installed with
    `AgentBuilder::add_hook`, and only when a plugin subscribed to a tool hook.
-   Turn hooks (`before_turn`, `after_turn`) are called by `ChatManager` around the run.
+   Turn hooks (`before_turn`, `after_turn`, `turn_cancelled`) are called by `ChatManager` around the run.
    `agent/mod.rs` sees `HookEvent` in and `HookDecision` out; it never sees a
    process.
 3. **A lifecycle.** Folders are scanned at startup and on reload.

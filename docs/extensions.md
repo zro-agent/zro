@@ -65,7 +65,7 @@ Plugin → host:
   `"deferred": true` (see §2.4).
 - `pages` is optional: static pages served from the plugin's `web/` folder (see §2.5).
 - `hooks` lists the events the plugin wants: `before_tool_call`, `after_tool_result`,
-  `before_turn`, `after_turn`. Unknown names are ignored.
+  `before_turn`, `after_turn`, `turn_cancelled`. Unknown names are ignored.
 - `timeout` is optional: the seconds a `tool` call or an `rpc` may take for this
   plugin. Default `10`, clamped to `1..300`. It does not apply to `init` or events.
 - `init` itself gets `30` seconds, because a plugin may launch other programs while
@@ -80,7 +80,8 @@ Host → plugin, for every subscribed hook:
 {"type":"event","event":"before_tool_call","payload":{"tool":"bash","args":"{\"command\":\"ls\"}"}}
 ```
 
-`args` is the raw JSON string the model produced, exactly as Rig holds it, and
+Every event (and every `tool`, §2.3) also carries a `context` object saying which chat
+the call belongs to (§2.7). `args` is the raw JSON string the model produced, exactly as Rig holds it, and
 `after_tool_result` adds `"result":"..."`. A plugin parses `args` when it needs
 to look inside: `JSON.parse(args)` in JS, `json.loads(args)` in Python.
 
@@ -106,6 +107,10 @@ Rules:
 - `after_turn` is a notification once a turn finished cleanly and was saved, with
   `{"message": "...", "reply": "..."}`. The reply is read and ignored; answer `allow`.
   It runs after the reply has reached the page, so a slow plugin never delays it.
+- `turn_cancelled` is a notification, with `{"session_id": "..."}`, sent once when a running
+  turn is cancelled (`POST /api/chat/cancel`) or when its chat is deleted while a turn runs.
+  Repeated cancel requests while the turn winds down do not send it again. The reply is
+  ignored; answer `allow`. It is sent without blocking the cancel request.
 - With several subscribers, plugins are asked in folder order. The first `block`
   wins and the remaining plugins are not asked.
 - An event gets `10` seconds. A timeout or a malformed reply counts as `allow`. A safety guard must not
@@ -133,8 +138,10 @@ sequenceDiagram
 Host → plugin, when the model calls one of its tools:
 
 ```json
-{"type":"tool","name":"my_tool","args":{"path":"a.txt"}}
+{"type":"tool","name":"my_tool","args":{"path":"a.txt"},"context":{"session_id":"..."}}
 ```
+
+`context` is described in §2.7 (shortened here).
 
 Plugin → host, exactly one of:
 
@@ -220,12 +227,58 @@ Plugin → host, exactly one of:
   plugin with no page, or that ignores unknown types, therefore needs no change.
 - An unknown plugin name is a `400`; a busy, dead or timed-out plugin is a `400` with the
   reason. The time limit is the plugin's `timeout` (§2.1, default `10` seconds).
+- An `rpc` carries no `context`: it comes from a page, not from a chat.
 - `rpc` is never sent by the model and never goes through hooks. The same same-origin
   guard as the rest of the app applies.
 - It is how a page reads and writes plugin state, for example a config file in the
   plugin folder. The plugin answers `rpc` one message at a time like every other message.
 - **Security:** pages and `rpc` share the plugin's trust level. Any page of the app's
   origin can call any plugin's `rpc`, so a plugin must validate the payload it acts on.
+
+### 2.7 Session context and the app's API
+
+Every `tool` and `event` message carries `"context"`, describing the chat the call belongs
+to:
+
+```json
+"context": {"session_id": "…", "workspace": "/abs/path", "model": "…", "provider": "…", "parent": null}
+```
+
+- `session_id`: the chat. `workspace`: its absolute folder, or `null` when it has none.
+  `model` and `provider` (the provider's id): what the chat runs on. `parent`: the id of
+  the chat that started this one (`POST /api/session`, §2.8), or `null`.
+- It is built per chat when that chat's agent is rebuilt (`Extensions::for_session`), so
+  it is present on tool calls, on every hook event (`before_tool_call`, `after_tool_result`,
+  `before_turn`, `after_turn`, `turn_cancelled`) and on deferred tools run through `use_tool`.
+- `init` and `rpc` messages have no `context`.
+- Every plugin process gets the environment variable `ZRO_API_URL`
+  (`http://127.0.0.1:<port>`, the port from `PORT`, default `20099`). A plugin can call the
+  app's own HTTP API with it: start chats, read messages, and so on. Requests pass the
+  same-origin guard as long as the `Host` is local and no foreign `Origin` is sent, so a
+  plain HTTP client (no `Origin` header) works.
+- **Security:** this is the same trust level as a plugin page: the whole API, including
+  starting turns that run shell commands.
+
+### 2.8 Per-chat overrides (`POST /api/session`)
+
+A plugin (or page) can start a chat that differs from the global settings. All fields are
+optional:
+
+| Field | Meaning |
+|---|---|
+| `instructions` | Replaces the agent's instructions for this chat only (1 to 20,000 characters, else `400`). Applied on top of the global agent settings every turn. |
+| `tools` | `{"allow": [names]}` or `{"deny": [names]}`, exactly one key. Applies to built-ins, plugin tools and the `tool_search` / `use_tool` pair, and decides which deferred tools `tool_search` can find. |
+| `hidden` | `true` keeps the chat out of `GET /api/sessions` unless `?all=1`. |
+| `parent` | An existing session id, else `400`. Shown to plugins as `context.parent`. |
+
+- They are stored with the chat (columns `instructions`, `tools`, `hidden`, `parent`) and
+  survive restarts.
+- `GET /api/sessions` omits hidden chats unless `?all=1`; `?parent=<id>` lists only that
+  chat's children, hidden or not. Summaries carry `parent` and `hidden`, next to `model`
+  and `provider`.
+- Hidden chats can still be opened by id: `GET /api/messages`, `POST /api/chat`,
+  `DELETE /api/sessions/:id`, and `PATCH /api/sessions/:id` for the folder.
+- Deleting a parent deletes nothing else.
 
 ## 3. Process management
 
@@ -243,7 +296,7 @@ stateDiagram-v2
 
 - One process per plugin, kept alive for the whole session (not per call).
 - Every stdin write and stdout read is wrapped in
-  `tokio::time::timeout`: `30s` for `init`, `10s` for events, and for `tool` and
+  `tokio::time::timeout`: `30s` for `init`, `10s` for events (`turn_cancelled` included), and for `tool` and
   `rpc` messages `10s` or the plugin's own `timeout` from `init` (at most `300s`).
 - Child `stderr` is inherited by the host, so it lands in the daemon log with
   the plugin's own prefixing; it never reaches tool output.
@@ -286,7 +339,7 @@ stateDiagram-v2
 ## 6. Examples
 
 `building-extensions.md` holds complete, tested recipes: a tool (§5.1), a guard that blocks
-`git push --force` (§5.2), turn hooks, deferred tools, pages and `rpc`. Copy a recipe into
+`git push --force` (§5.2), turn hooks, deferred tools, pages, `rpc` and a plugin that reads its chat's `context` (§5.9). Copy a recipe into
 `~/.zrocore/extensions/<name>/`, hit *Reload plugins*, and it is live.
 
 The one bundled plugin (§7, `bundled/mcp/`) is a larger real-world example that uses

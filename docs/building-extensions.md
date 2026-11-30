@@ -4,7 +4,7 @@ This guide is written so a person or an LLM can build a working zrocore plugin f
 
 ## 1. What a plugin is
 
-A plugin is a **folder** containing **one script**. zrocore starts the script once, keeps it running, and talks to it by writing **one JSON object per line to its stdin** and reading **one JSON object per line from its stdout**. Every message gets exactly one reply line. There are four message types: `init`, `tool`, `event`, `rpc`.
+A plugin is a **folder** containing **one script**. zrocore starts the script once, keeps it running, and talks to it by writing **one JSON object per line to its stdin** and reading **one JSON object per line from its stdout**. Every message gets exactly one reply line. There are four message types: `init`, `tool`, `event`, `rpc`. `tool` and `event` carry a `context` object naming the chat (section 4.5).
 
 A plugin can do six things:
 
@@ -13,13 +13,13 @@ A plugin can do six things:
 | **Add a tool** | `tools` in the `init` reply | Give the model a new ability (query an API, search a database) |
 | **Guard or edit a tool call** | hook `before_tool_call` | Block or change a call before it runs |
 | **Edit a tool result** | hook `after_tool_result` | Redact or reshape what the model reads |
-| **Handle a user turn** | hooks `before_turn`, `after_turn` | Rewrite or refuse a message; log or notify after a reply |
+| **Handle a user turn** | hooks `before_turn`, `after_turn`, `turn_cancelled` | Rewrite or refuse a message; log or notify after a reply; clean up when a turn is cancelled |
 | **Add a static page** | `pages` in the `init` reply, files in `web/` | Show a small UI in the chat sidebar that can call the app's API |
 | **Answer its page** | handle `{"type":"rpc"}` | Let the page read and write the plugin's own state (section 5.8) |
 
 A plugin can also **replace a built-in tool** (`read`, `write`, `edit`, `bash`) by declaring a (non-deferred) tool with the same name, and can **defer** its tools (section 5.6) so a large set does not fill the prompt.
 
-A plugin cannot: add HTTP routes of its own, add model providers, or read the chat history. Its pages are static files, but they can call the app's own API (section 5.7) and the plugin itself through `rpc` (section 5.8). Do not try the rest. If you need those, say so rather than faking it.
+A plugin cannot: add HTTP routes of its own or add model providers. It receives no chat history in messages, but it can read it, and start chats, through the app's own API (section 5.9). Its pages are static files, but they can call that API (section 5.7) and the plugin itself through `rpc` (section 5.8). Do not try the rest. If you need those, say so rather than faking it.
 
 ## 2. Where to put it
 
@@ -107,7 +107,7 @@ You reply with your registration:
 - `"deferred": true` on a tool hides it from the model until it searches for it. See section 5.6.
 - `pages` is optional: `[{"title": "...", "path": "index.html"}]`, files under `web/`. See section 5.7.
 - `"timeout": <seconds>` is optional: how long a `tool` call or `rpc` may take. Default 10, clamped to 1..300. Declare it only if a call can really take longer.
-- `hooks` may contain: `before_tool_call`, `after_tool_result`, `before_turn`, `after_turn`. Unknown names are ignored. Only subscribe to what you handle.
+- `hooks` may contain: `before_tool_call`, `after_tool_result`, `before_turn`, `after_turn`, `turn_cancelled`. Unknown names are ignored. Only subscribe to what you handle.
 - `init` may take up to 30 seconds (you may start other programs there). If it is not answered in time or is malformed, the plugin is dropped and logged.
 
 ### 4.2 `tool`: when the model calls one of your tools
@@ -115,7 +115,7 @@ You reply with your registration:
 Host sends:
 
 ```json
-{"type":"tool","name":"weather","args":{"city":"Oslo"}}
+{"type":"tool","name":"weather","args":{"city":"Oslo"},"context":{"session_id":"…","workspace":"/home/me/proj","model":"…","provider":"…","parent":null}}
 ```
 
 `args` is an already-parsed object. You reply with **one** of:
@@ -149,7 +149,7 @@ You reply with **one** of:
 Host sends:
 
 ```json
-{"type":"event","event":"<hook name>","payload":{...}}
+{"type":"event","event":"<hook name>","payload":{...},"context":{...}}
 ```
 
 You reply with **one** of:
@@ -170,13 +170,25 @@ What each hook gets and what `block` / `modify` mean:
 | `after_tool_result` | same, plus `"result":"…"` | Treated as `allow` | `{"result":"new text"}` |
 | `before_turn` | `{"message":"user text"}` | Turn ends; `reason` is shown in the chat; nothing is saved | `{"message":"new text"}`: what the model reads this turn only; history keeps the original |
 | `after_turn` | `{"message":"…","reply":"…"}` | (ignored) | (ignored). Reply `allow`. |
+| `turn_cancelled` | `{"session_id":"…"}` | (ignored) | (ignored). Reply `allow`. |
 
 Gotchas:
 
 - In `before_tool_call`, `args` arrives as a **string** holding JSON (exactly what the model produced). Parse it: `json.loads(payload["args"])` in Python, `JSON.parse(payload.args)` in JS. The modified `args` you send back must be a JSON **object**, not a string.
 - `after_turn` fires only for a turn that finished cleanly and was saved, after the reply has already reached the page. A slow `after_turn` never delays anything.
+- `turn_cancelled` fires once when a running turn is cancelled or its chat is deleted while a turn runs. Repeated cancel requests do not repeat it. It is sent without blocking the cancel request.
 - Tool names the model uses for built-ins are exactly `read`, `write`, `edit`, `bash`. A `bash` call's arguments contain `command`.
 - A call to a deferred tool arrives in hooks under the **inner** tool name and args, not as `use_tool` (section 5.6).
+
+### 4.5 `context`: which chat is calling
+
+Every `tool` and `event` message has a `context` object. `init` and `rpc` messages do not (an `rpc` comes from a page, not a chat).
+
+```json
+{"session_id":"…","workspace":"/abs/path or null","model":"…","provider":"provider id","parent":"id of the chat that started this one, or null"}
+```
+
+Deferred tools run through `use_tool` and every hook event carry it too. Read it with `message.get("context")`; do not assume it exists on `init` or `rpc`. Every plugin process also has the environment variable `ZRO_API_URL` (section 5.9).
 
 ## 5. Recipes
 
@@ -430,6 +442,52 @@ Rules:
 4. Edits to files the model uses (tools, `servers.json`-style config) are only seen by the model after **Settings → Plugins → Reload**. Say so on the page if it matters.
 5. **Security:** pages and `rpc` have the same trust level as the plugin. The page runs in the app's origin, and `rpc` is guarded by the same same-origin check as the rest of the API.
 
+### 5.9 Use the chat's context and the app's API (Python)
+
+Read `context.workspace` and `context.session_id` in a tool, and call the app's own API through `ZRO_API_URL` (`http://127.0.0.1:<port>`).
+
+```python
+import json, os, sys, urllib.request
+
+TOOL = {"name": "where_am_i", "description": "Say which chat and folder this call runs in, and how many messages the chat has.",
+        "parameters": {"type": "object", "properties": {}}}
+
+for line in sys.stdin:
+    message = json.loads(line)
+    if message["type"] == "init":
+        reply = {"name": "where-am-i", "tools": [TOOL], "hooks": ["turn_cancelled"]}
+    elif message["type"] == "tool":
+        context = message.get("context") or {}
+        url = "%s/api/messages?session_id=%s" % (os.environ["ZRO_API_URL"], context.get("session_id", ""))
+        try:
+            with urllib.request.urlopen(url, timeout=5) as response:
+                count = len(json.load(response)["messages"])
+        except Exception as error:
+            reply = {"error": "API call failed: %s" % error}
+        else:
+            reply = {"result": "chat %s, folder %s, %d messages" % (context.get("session_id"), context.get("workspace"), count)}
+    elif message["type"] == "event" and message["event"] == "turn_cancelled":
+        print("cancelled: " + message["payload"]["session_id"], file=sys.stderr)  # stderr, never stdout
+        reply = {"action": "allow"}
+    else:
+        reply = {"action": "allow"}
+    print(json.dumps(reply), flush=True)
+```
+
+Rules:
+
+1. `workspace` is `null` for a chat without a folder. Handle it.
+2. `ZRO_API_URL` is set for every plugin process. A plain HTTP client works: it sends no `Origin` header and a local `Host`. Do not send a foreign `Origin` or `Host`, or the app answers 403.
+3. The API is the same one a plugin page uses, so the trust level is the same: it can start turns that run shell commands. Call only what you need.
+4. A tool call is limited by the plugin's timeout and one call runs at a time: keep API calls short. Do not make a chat's tool wait for a turn in another chat unless you declare a long `"timeout"`.
+5. Start a chat with `POST $ZRO_API_URL/api/session`, JSON body, all fields optional:
+   - `instructions`: replaces the agent's instructions for that chat only (1 to 20,000 characters, else 400).
+   - `tools`: `{"allow":[names]}` or `{"deny":[names]}`, exactly one key. Covers built-ins, plugin tools, `tool_search` / `use_tool` and which deferred tools can be found.
+   - `hidden`: `true` leaves the chat out of `GET /api/sessions` unless `?all=1`.
+   - `parent`: an existing session id (else 400); the new chat sees it as `context.parent`. Use `context.session_id` of the calling chat.
+   The answer is `{"session_id":"…"}`. These settings are stored with the chat and survive restarts.
+6. `GET /api/sessions?parent=<id>` lists the chats started by one chat (hidden or not). Hidden chats can still be used by id: `GET /api/messages?session_id=…`, `POST /api/chat`, `DELETE /api/sessions/<id>`. Deleting a parent deletes nothing else.
+
 ## 6. Test it before installing
 
 Feed lines in by hand. You should get exactly one JSON line back per input line:
@@ -464,10 +522,11 @@ Then install it and check:
 - [ ] Nothing but JSON replies is written to stdout; logs go to stderr.
 - [ ] Every tool has a clear `description` and, if it takes arguments, a `parameters` schema.
 - [ ] A bad input returns `{"error": …}` or `{"action":"allow"}`, never a stack trace or silence.
-- [ ] Hooks subscribed in `init` are all handled; unknown events and message types reply `allow`.
+- [ ] Hooks subscribed in `init` (including `turn_cancelled`) are all handled; unknown events and message types reply `allow`.
 - [ ] If the page calls `rpc`, every action replies `result` or `error`, and the payload is validated.
 - [ ] Anything slow (network) finishes in well under 10 seconds, or the plugin declares `"timeout"` in `init` (max 300) and has its own shorter deadline inside it. Startup work in `init` must finish within 30 seconds.
 - [ ] It appears under Settings → Plugins after Reload.
+- [ ] Code that reads `context` copes with it being absent (`init`, `rpc`) and with `workspace` being `null`.
 - [ ] If tools are deferred, each one validates its own `args`; if pages are declared, the plugin `name` is URL-safe and `web/<path>` exists.
 
 ## 8. Limits to respect
