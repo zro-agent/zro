@@ -1,5 +1,7 @@
 # zrocore
 
+<img src="src/web/page/icons/zro.svg" width="96" alt="zro icon" />
+
 A small, self-hosted AI agent you chat with in the browser. It reads, writes and edits files and runs shell commands in a folder you choose. Everything else is a plugin.
 
 **Bare minimum by design.** The core is four tools, one chat UI and one database file. Anything more is an extension you add, in any language, in about twenty lines.
