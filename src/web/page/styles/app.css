@@ -305,28 +305,29 @@ button:disabled {
   line-height: 1.65;
 }
 
-.turn-inner strong {
+/* Only the "You" / "zro" label: a <strong> the model writes in a reply is plain bold. */
+.turn-inner > strong {
   display: block;
   font-size: 12px;
   color: var(--text-dim);
   margin-bottom: 2px;
 }
 
-.turn.user .turn-inner strong {
+.turn.user .turn-inner > strong {
   color: var(--accent);
 }
 
-.turn:not(.user) .turn-inner strong {
+.turn:not(.user) .turn-inner > strong {
   color: var(--accent);
 }
 
 /* A tool call: the top line of the bubble it produced, quieter than the answer. */
 .turn-note {
-  padding: 5px 8px;
-  margin-bottom: 6px;
+  padding: 1px 6px;
+  margin-bottom: 3px;
   border: 1px dashed var(--line);
-  border-radius: 8px;
-  font: 12px/1.5 var(--font-mono);
+  border-radius: 6px;
+  font: 11px/1.45 var(--font-mono);
   color: var(--text-dim);
 }
 
@@ -355,7 +356,7 @@ button:disabled {
 
 .turn-note code {
   color: var(--signal);
-  font-size: 12px;
+  font-size: inherit;
 }
 
 .turn-note summary span {
@@ -365,24 +366,15 @@ button:disabled {
 }
 
 .turn-result {
-  margin: 4px 0 2px;
-  padding: 6px 8px;
-  max-height: 240px;
+  margin: 3px 0 2px;
+  padding: 4px 6px;
+  max-height: 200px;
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-word;
-  font-size: 12px;
+  font-size: 11px;
   color: var(--text);
   background: var(--bg-input, rgba(255, 255, 255, 0.04));
-}
-
-/* a <strong> the model wrote inside a reply is not a bubble label */
-.turn-inner strong strong {
-  display: inline;
-  font-size: inherit;
-  text-transform: none;
-  letter-spacing: normal;
-  color: var(--accent);
 }
 
 .caret::after {
