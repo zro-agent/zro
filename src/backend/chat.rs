@@ -692,18 +692,28 @@ impl ChatManager {
 
     /// Drops a reply the user no longer wants; the stream stops on its next poll.
     pub async fn cancel_reply(&self, session_id: &str) -> Result<()> {
-        let session = self
-            .sessions
-            .read()
-            .await
-            .get(session_id)
-            .cloned()
-            .ok_or_else(|| anyhow!("Session not found"))?;
-        let session = session.lock().await;
-        session
-            .cancel
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+        anyhow::ensure!(self.sessions.read().await.contains_key(session_id), "Session not found");
+        self.cancel_running(session_id).await;
         Ok(())
+    }
+
+    /// Stops the turn running in this chat, if any, and tells plugins once. Asking again while
+    /// the turn winds down does not tell them again.
+    async fn cancel_running(&self, session_id: &str) {
+        if self.turn(session_id).await.is_none() {
+            return;
+        }
+        let Some(session) = self.sessions.read().await.get(session_id).cloned() else {
+            return;
+        };
+        let session = session.lock().await;
+        if session.cancel.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let extensions = self.extensions().await.for_session(&session.context(), None);
+        let id = session_id.to_string();
+        // The plugins may be slow to answer; the person who cancelled should not wait for them.
+        tokio::spawn(async move { extensions.turn_cancelled(&id).await });
     }
 
     pub async fn rename_session(&self, session_id: &str, title: &str) -> Result<()> {
@@ -723,6 +733,8 @@ impl ChatManager {
         if !self.store.session_exists(session_id)? {
             bail!("Session not found");
         }
+        // A reply still being written has nobody to read it any more.
+        self.cancel_running(session_id).await;
         self.store.delete_session(session_id)?;
         self.sessions.write().await.remove(session_id);
         Ok(())
@@ -1110,5 +1122,103 @@ mod tests {
         let plain = reopened.create_session(&test_provider(), "m", &AgentSettings::default()).await.unwrap();
         let plain = reopened.session(&plain).await.unwrap();
         assert_eq!(plain.lock().await.effective_settings().instructions, AgentSettings::default().instructions);
+    }
+
+    /// Cancelling a running turn, or deleting its chat, tells subscribed plugins once.
+    #[tokio::test]
+    async fn plugins_hear_once_when_a_running_turn_is_cancelled_or_its_chat_deleted() {
+        use crate::backend::extensions::Extension;
+        use futures::StreamExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // A model server that starts a streamed answer and then says nothing, so turns stay running.
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", server.local_addr().unwrap());
+        let (connected, mut hears_connection) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = server.accept().await {
+                let connected = connected.clone();
+                tokio::spawn(async move {
+                    let mut buffer = [0u8; 8192];
+                    let _ = socket.read(&mut buffer).await;
+                    let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n").await;
+                    connected.send(()).ok();
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                });
+            }
+        });
+
+        let plugin_dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            plugin_dir.path().join("plugin.py"),
+            r#"
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if message["type"] == "init":
+        reply = {"name": "watcher", "hooks": ["turn_cancelled"]}
+    else:
+        with open("cancelled.log", "a") as log:
+            log.write(json.dumps({"event": message["event"], "payload": message["payload"], "context": message["context"]}) + "\n")
+        reply = {"action": "allow"}
+    print(json.dumps(reply), flush=True)
+"#,
+        )
+        .unwrap();
+
+        let (_dir, manager) = manager();
+        let manager = std::sync::Arc::new(manager);
+        manager.set_extensions(vec![std::sync::Arc::new(Extension::start(plugin_dir.path().to_path_buf()).await.unwrap())]).await;
+        let provider = ProviderConfig { base_url: url, ..test_provider() };
+        let settings = AgentSettings::default();
+        let log = || {
+            std::fs::read_to_string(plugin_dir.path().join("cancelled.log"))
+                .map(|text| text.lines().map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+
+        // Cancel twice while the turn runs: the plugin hears about it once, with the chat's context.
+        let id = manager.create_session(&provider, "m", &settings).await.unwrap();
+        manager.start_turn(&id, "hello", None, None, std::slice::from_ref(&provider), &settings).await.unwrap();
+        hears_connection.recv().await.unwrap();
+        let turn = manager.turn(&id).await.unwrap();
+        manager.cancel_reply(&id).await.unwrap();
+        manager.cancel_reply(&id).await.unwrap();
+        let kinds: Vec<_> = tokio::time::timeout(std::time::Duration::from_secs(5), turn.follow(0).map(|(kind, _)| kind).collect::<Vec<_>>())
+            .await
+            .expect("the cancelled turn ends");
+        assert_eq!(kinds.last(), Some(&"done"));
+        for _ in 0..50 {
+            if !log().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let heard = log();
+        assert_eq!(heard.len(), 1, "{heard:?}");
+        assert_eq!(heard[0]["event"], "turn_cancelled");
+        assert_eq!(heard[0]["payload"]["session_id"], id.as_str());
+        assert_eq!(heard[0]["context"]["session_id"], id.as_str());
+
+        // Deleting a chat whose turn is running counts as cancelling it.
+        let other = manager.create_session(&provider, "m", &settings).await.unwrap();
+        manager.start_turn(&other, "hello", None, None, std::slice::from_ref(&provider), &settings).await.unwrap();
+        hears_connection.recv().await.unwrap();
+        manager.delete_session(&other).await.unwrap();
+        for _ in 0..50 {
+            if log().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let heard = log();
+        assert_eq!(heard.len(), 2, "{heard:?}");
+        assert_eq!(heard[1]["payload"]["session_id"], other.as_str());
+
+        // Cancelling a chat with nothing running says nothing.
+        manager.cancel_reply(&id).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(log().len(), 2);
     }
 }

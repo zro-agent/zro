@@ -566,6 +566,13 @@ impl Extensions {
         Ok(message)
     }
 
+    /// Tells plugins a turn was cancelled, or its chat deleted while it ran. Answers do not matter.
+    pub async fn turn_cancelled(&self, session_id: &str) {
+        for plugin in self.plugins.iter().filter(|plugin| plugin.wants("turn_cancelled")) {
+            ask(plugin, "turn_cancelled", &json!({"session_id": session_id}), self.context.as_deref()).await;
+        }
+    }
+
     /// Tells plugins a turn finished and was saved. Their answers do not matter.
     pub async fn after_turn(&self, message: &str, reply: &str) {
         for plugin in self.plugins.iter().filter(|plugin| plugin.wants("after_turn")) {
