@@ -245,17 +245,29 @@ const zroChat = (() => {
       return { article, inner, body };
     }
 
-    // A tool call is a footnote, not an answer: one dim line above the bubble.
-    function toolNote(content) {
+    // A tool call is a footnote, not an answer: one dim line above the bubble. Once it has a
+    // result the line opens to show it.
+    function toolNote(content, result) {
       const [name, ...rest] = content.split(" ");
-      const note = document.createElement("div");
+      const note = document.createElement("details");
       note.className = "turn-note";
+      const line = document.createElement("summary");
       const tool = document.createElement("code");
       tool.textContent = name;
       const args = document.createElement("span");
       args.textContent = rest.join(" ");
-      note.append(tool, args);
+      line.append(tool, args);
+      note.append(line);
+      if (result) setToolResult(note, result);
       return note;
+    }
+
+    function setToolResult(note, result) {
+      note.classList.add("has-result");
+      const out = document.createElement("pre");
+      out.className = "turn-result";
+      out.textContent = result;
+      note.append(out);
     }
 
     // The call sits at the top of the bubble it produced, like a header line.
@@ -264,7 +276,7 @@ const zroChat = (() => {
       article.className = role === "user" ? "turn user" : "turn";
       const inner = document.createElement("div");
       inner.className = "turn-inner";
-      inner.append(...notes.map(toolNote), label(role === "user" ? "You" : "zro"));
+      inner.append(...notes.map((note) => toolNote(note.content, note.result)), label(role === "user" ? "You" : "zro"));
       const body = document.createElement("div");
       body.className = "prose";
       if (role === "user" || content.startsWith("Error: ")) body.textContent = content;
@@ -288,7 +300,11 @@ const zroChat = (() => {
       let notes = [];
       for (const message of messages) {
         if (message.role === "tool") {
-          notes.push(message.content);
+          notes.push({ content: message.content });
+          continue;
+        }
+        if (message.role === "result") {
+          if (notes.length) notes[notes.length - 1].result = message.content;
           continue;
         }
         parts.push(turnElement(message.role, message.content, notes));
@@ -369,6 +385,7 @@ const zroChat = (() => {
       let text = "";
       let failed = false;
       let started = false;
+      const liveNotes = new Map();
       setBusy(true);
       try {
         for await (const event of followTurn(id)) {
@@ -379,7 +396,12 @@ const zroChat = (() => {
             $("empty-state").hidden = true;
           } else if (event.type === "tool") {
             // The call lands at the top of the bubble that is being written.
-            reply.inner.insertBefore(toolNote(`${event.data.name} ${event.data.args}`), reply.body);
+            const note = toolNote(`${event.data.name} ${event.data.args}`);
+            liveNotes.set(event.data.id, note);
+            reply.inner.insertBefore(note, reply.body);
+          } else if (event.type === "tool_result") {
+            const note = liveNotes.get(event.data.id);
+            if (note) setToolResult(note, event.data.result);
           } else if (event.type === "delta") {
             text += event.data;
             reply.body.innerHTML = render(text);

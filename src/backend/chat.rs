@@ -21,11 +21,21 @@ use uuid::Uuid;
 
 /// A recorded tool call sits in the transcript as its own row, so reloads keep it.
 pub const TOOL_ROLE: &str = "tool";
+/// What a tool call returned: the row right after the call's own row.
+pub const RESULT_ROLE: &str = "result";
 
 /// Announces a call the model has made on the turn and keeps it for saving.
 fn announce(call: ToolCallRecord, calls: &mut Vec<ToolCallRecord>, turn: &Turn) {
-    turn.push("tool", serde_json::to_value(&call).unwrap_or_default());
-    calls.push(call);
+    let Some(result) = call.result.clone() else {
+        turn.push("tool", serde_json::to_value(&call).unwrap_or_default());
+        calls.push(call);
+        return;
+    };
+    // A result belongs to the call with its id; one with no call to go to is dropped.
+    if let Some(known) = calls.iter_mut().find(|known| known.id == call.id) {
+        known.result = Some(result.clone());
+        turn.push("tool_result", json!({"id": call.id, "result": result}));
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -171,7 +181,7 @@ impl ChatSession {
         let reply = if cancelled { "" } else { reply };
         let rows: Vec<_> = calls
             .iter()
-            .map(|call| (content.to_string(), call.name.clone(), call.args.clone()))
+            .map(|call| (call.name.clone(), call.args.clone(), call.result.clone().unwrap_or_default()))
             .collect();
         self.store.append_turn(&self.id, content, reply, &rows)?;
         self.push("user", content);
@@ -181,6 +191,9 @@ impl ChatSession {
         // Calls come before the answer: the page shows them as its header line.
         for call in calls {
             self.push(TOOL_ROLE, &format!("{} {}", call.name, call.args));
+            if let Some(result) = call.result.as_deref().filter(|result| !result.is_empty()) {
+                self.push(RESULT_ROLE, result);
+            }
         }
         self.push("assistant", reply);
         Ok(())
@@ -204,6 +217,7 @@ impl ChatSession {
             match message.role.as_str() {
                 "user" => history.push(Message::from(UserContent::text(message.content.clone()))),
                 TOOL_ROLE => ran.push(format!("[ran {}]", message.content)),
+                RESULT_ROLE => {}
                 _ => {
                     let mut answer = Message::assistant(message.content.clone());
                     if let Message::Assistant(turn) = &mut answer {
@@ -651,7 +665,7 @@ impl ChatManager {
                             message_count: session
                                 .messages
                                 .iter()
-                                .filter(|message| message.role != TOOL_ROLE)
+                                .filter(|message| message.role != TOOL_ROLE && message.role != RESULT_ROLE)
                                 .count(),
                             workspace: session
                                 .workspace
@@ -816,8 +830,10 @@ mod tests {
         );
 
         let call = ToolCallRecord {
+            id: "c1".into(),
             name: "bash".into(),
             args: r#"{"cmd":"ls"}"#.into(),
+            result: Some("a.txt\nb.txt".into()),
         };
         session
             .finish_stream("list the files", "three files", &[call], false)
@@ -831,10 +847,14 @@ mod tests {
 
         // The row is stored before the answer, so a reload shows it as the answer's header.
         let stored = store.messages("s1").unwrap();
-        assert_eq!(stored.len(), 3, "user, tool, assistant");
+        assert_eq!(stored.len(), 4, "user, tool, result, assistant");
         assert_eq!(stored[1].role, TOOL_ROLE);
-        assert_eq!(stored[2].role, "assistant");
-        assert_eq!(session.get_messages().len(), 3);
+        assert_eq!(stored[2].role, super::RESULT_ROLE);
+        assert_eq!(stored[2].content, "a.txt\nb.txt");
+        assert_eq!(stored[3].role, "assistant");
+        assert_eq!(session.get_messages().len(), 4);
+        // The result is for the page; the model's history does not repeat it.
+        assert!(!replay.contains("a.txt"), "{replay}");
     }
 
     #[test]

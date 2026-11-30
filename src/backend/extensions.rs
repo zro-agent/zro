@@ -853,7 +853,12 @@ for line in sys.stdin:
         while let Ok(call) = made.try_recv() {
             calls.push(call);
         }
-        assert_eq!(calls.len(), 2, "both calls were made: {calls:?}");
+        let (announced, answered): (Vec<_>, Vec<_>) = calls.iter().partition(|call| call.result.is_none());
+        assert_eq!(announced.len(), 2, "both calls were made: {calls:?}");
+        assert!(
+            answered.iter().any(|call| call.result.as_deref().is_some_and(|text| text.contains("echo-tool says: hi"))),
+            "the echo result was reported: {calls:?}"
+        );
 
         // The hook let `echo` through and the plugin tool ran for real.
         let request = model.requests().pop().unwrap();
@@ -982,7 +987,9 @@ for line in sys.stdin:
         // The transcript names the real tools, not `use_tool`.
         let mut names = Vec::new();
         while let Ok(call) = made.try_recv() {
-            names.push(call.name);
+            if call.result.is_none() {
+                names.push(call.name);
+            }
         }
         assert_eq!(names, ["tool_search", "alpha_secret", "blocked_tool", "missing"]);
 

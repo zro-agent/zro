@@ -185,7 +185,7 @@ impl Store {
     }
 
     /// Appends one turn as a single transaction, so a half-saved turn never appears.
-    /// `calls` are the tool calls behind the reply, as (name, arguments).
+    /// `calls` are the tool calls behind the reply, as (name, arguments, result).
     pub fn append_turn(
         &self,
         session_id: &str,
@@ -200,16 +200,17 @@ impl Store {
             params![uuid::Uuid::new_v4().to_string(), session_id, "user", user],
         )?;
         // Calls are stored before the answer: the page shows them as its header.
-        for (_, name, args) in calls {
-            transaction.execute(
-                "INSERT INTO messages (id, session_id, role, content) VALUES (?1, ?2, ?3, ?4)",
-                params![
-                    uuid::Uuid::new_v4().to_string(),
-                    session_id,
-                    crate::backend::chat::TOOL_ROLE,
-                    format!("{name} {args}")
-                ],
-            )?;
+        for (name, args, result) in calls {
+            let mut rows = vec![(crate::backend::chat::TOOL_ROLE, format!("{name} {args}"))];
+            if !result.is_empty() {
+                rows.push((crate::backend::chat::RESULT_ROLE, result.clone()));
+            }
+            for (role, content) in rows {
+                transaction.execute(
+                    "INSERT INTO messages (id, session_id, role, content) VALUES (?1, ?2, ?3, ?4)",
+                    params![uuid::Uuid::new_v4().to_string(), session_id, role, content],
+                )?;
+            }
         }
         transaction.execute(
             "INSERT INTO messages (id, session_id, role, content) VALUES (?1, ?2, ?3, ?4)",

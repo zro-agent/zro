@@ -202,8 +202,34 @@ fn tool_call(kind: &EffectKind) -> Option<(String, String)> {
 /// One call the model asked for in a finished turn, recorded after the reply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ToolCallRecord {
+    /// The call's id; its result carries the same one.
+    pub id: String,
     pub name: String,
     pub args: String,
+    /// `None` when the call is announced; `Some` on the record that reports what it returned.
+    pub result: Option<String>,
+}
+
+/// Longest tool result the chat keeps and shows; the model still got all of it.
+const RESULT_LIMIT: usize = 4000;
+
+/// The text of a tool result, cut to `RESULT_LIMIT` characters.
+fn result_text(result: &rig_core::message::ToolResult) -> String {
+    use rig_core::message::ToolResultContent::{Image, Json, Text};
+    let text = result
+        .content
+        .iter()
+        .map(|part| match part {
+            Text(text) => text.text.clone(),
+            Json { value } => value.to_string(),
+            Image(_) => "[image]".to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    match text.char_indices().nth(RESULT_LIMIT) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text,
+    }
 }
 
 const DEFAULT_MAIN_PREAMBLE: &str = "\
@@ -319,6 +345,15 @@ impl MainAgent {
                             // The reader may be gone; a lost record is not a failed turn.
                             calls.send(record(&tool_call)).ok();
                         }
+                        // What the call returned, under the same id as the call.
+                        Ok(MultiTurnStreamItem::ToolResult { tool_result }) => {
+                            calls.send(ToolCallRecord {
+                                id: tool_result.call.to_string(),
+                                name: tool_result.name.to_string(),
+                                args: String::new(),
+                                result: Some(result_text(&tool_result)),
+                            }).ok();
+                        }
                         Ok(_) => continue,
                         Err(error) => {
                             yield Err(error.to_string());
@@ -357,11 +392,12 @@ pub(crate) fn tools(workspace: Option<&Workspace>, extensions: &Extensions) -> V
 
 /// What the chat shows for a call: a `use_tool` wrapper is recorded as the tool it ran.
 fn record(call: &ToolCall) -> ToolCallRecord {
+    let id = call.id.to_string();
     let name = call.function.name.to_string();
     let args = Value::Object(call.function.arguments.clone()).to_string();
     match unwrap_use_tool(&name, &args) {
-        Some((tool, tool_args)) => ToolCallRecord { name: tool, args: tool_args.to_string() },
-        None => ToolCallRecord { name, args },
+        Some((tool, tool_args)) => ToolCallRecord { id, name: tool, args: tool_args.to_string(), result: None },
+        None => ToolCallRecord { id, name, args, result: None },
     }
 }
 

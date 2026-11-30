@@ -355,8 +355,6 @@ button:disabled {
 
 /* A tool call: the top line of the bubble it produced, quieter than the answer. */
 .turn-note {
-  display: flex;
-  gap: 8px;
   padding: 2px 0 4px;
   margin-bottom: 4px;
   border-bottom: 1px solid var(--line);
@@ -364,15 +362,50 @@ button:disabled {
   color: var(--text-dim);
 }
 
+.turn-note summary {
+  display: flex;
+  gap: 8px;
+  list-style: none;
+}
+
+.turn-note summary::-webkit-details-marker {
+  display: none;
+}
+
+/* Only a call with a result can be opened. */
+.turn-note.has-result summary {
+  cursor: pointer;
+}
+
+.turn-note.has-result summary::before {
+  content: "▸";
+}
+
+.turn-note.has-result[open] summary::before {
+  content: "▾";
+}
+
 .turn-note code {
   color: var(--signal);
   font-size: 12px;
 }
 
-.turn-note span {
+.turn-note summary span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.turn-result {
+  margin: 4px 0 2px;
+  padding: 6px 8px;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--bg-input, rgba(255, 255, 255, 0.04));
 }
 
 /* a <strong> the model wrote inside a reply is not a bubble label */
