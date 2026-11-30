@@ -10,7 +10,7 @@
 //! Everything a plugin can do to the harness goes through this file. A broken
 //! plugin is logged and ignored, never fatal: it cannot take the server down.
 
-use crate::backend::agent::{ExtensionHook, HookDecision, HookEvent};
+use crate::backend::agent::{ExtensionHook, HookDecision, HookEvent, ToolFilter};
 use anyhow::{Context, Result, anyhow, bail};
 use rig_agent::tool::{DynamicTool, ToolErrorKind, ToolExecutionError, ToolOutput};
 use rig_core::completion::message::ToolName;
@@ -374,6 +374,8 @@ pub struct Extensions {
     plugins: Arc<Vec<Arc<Extension>>>,
     /// The chat these extensions were made for (`for_session`); sent with every call.
     context: Option<Arc<Value>>,
+    /// That chat's own allow/deny list of tools.
+    filter: Option<Arc<ToolFilter>>,
 }
 
 impl Extensions {
@@ -388,16 +390,24 @@ impl Extensions {
         Self {
             plugins: Arc::new(plugins),
             context: None,
+            filter: None,
         }
     }
 
-    /// The same plugins, for one chat: its tools and hooks tell plugins which chat calls them.
+    /// The same plugins, for one chat: its tools and hooks tell plugins which chat calls them,
+    /// and the chat's own tool list (if any) decides which deferred tools it can find.
     #[must_use]
-    pub fn for_session(&self, context: &SessionContext) -> Self {
+    pub fn for_session(&self, context: &SessionContext, filter: Option<ToolFilter>) -> Self {
         Self {
             context: Some(Arc::new(serde_json::to_value(context).unwrap_or_default())),
+            filter: filter.map(Arc::new),
             ..self.clone()
         }
+    }
+
+    /// The chat's allow/deny list, applied by `agent::tools` to everything the model is offered.
+    pub fn tool_filter(&self) -> Option<&ToolFilter> {
+        self.filter.as_deref()
     }
 
     /// Names of the loaded plugins, for logs and the settings page.
@@ -422,7 +432,9 @@ impl Extensions {
 
     fn deferred(&self) -> Vec<(&Arc<Extension>, &PluginTool)> {
         let declared = self.plugins.iter().flat_map(|plugin| plugin.tools.iter().map(move |tool| (plugin, tool)));
-        declared.filter(|(_, tool)| tool.deferred).collect()
+        declared
+            .filter(|(_, tool)| tool.deferred && self.filter.as_ref().is_none_or(|filter| filter.permits(&tool.name)))
+            .collect()
     }
 
     /// `tool_search` and `use_tool`, which stand in for the deferred tools. Empty when no
@@ -1030,6 +1042,33 @@ for line in sys.stdin:
         assert_eq!(made.try_recv().unwrap().name, "nap");
     }
 
+    /// A chat's own tool list also governs the search pair and which deferred tools it can find.
+    #[tokio::test]
+    async fn a_tool_list_can_hide_the_search_tools_and_deferred_tools() {
+        let dir = folder(&[(
+            "plugin.py",
+            r#"
+import json, sys
+for line in sys.stdin:
+    print(json.dumps({"name": "lazy", "tools": [
+        {"name": "alpha", "description": "first", "deferred": True},
+        {"name": "beta", "description": "second", "deferred": True}]}), flush=True)
+"#,
+        )]);
+        let plugins = Extensions::new(vec![Arc::new(Extension::start(dir.path().to_path_buf()).await.unwrap())]);
+        let context = SessionContext::default();
+
+        // Denying one deferred tool hides it from search; the pair stays.
+        let denied = plugins.for_session(&context, Some(ToolFilter::Deny(vec!["alpha".into()])));
+        let found = denied.search("");
+        assert!(found.contains("beta") && !found.contains("alpha"), "{found}");
+        assert_eq!(denied.deferred_access().len(), 2);
+
+        // Denying every deferred tool leaves nothing to search for, so no search tools at all.
+        let none = plugins.for_session(&context, Some(ToolFilter::Deny(vec!["alpha".into(), "beta".into()])));
+        assert!(none.deferred_access().is_empty());
+    }
+
     /// With nothing deferred, the model is offered no search tools at all.
     #[tokio::test]
     async fn no_deferred_tools_means_no_search_tools() {
@@ -1124,7 +1163,7 @@ for line in sys.stdin:
             provider: "p1".into(),
             parent: Some("chat-0".into()),
         };
-        let extensions = extensions.for_session(&context);
+        let extensions = extensions.for_session(&context, None);
 
         assert_eq!(extensions.before_turn("hi").await, Ok("you are chat-1".to_string()));
 

@@ -506,4 +506,50 @@ for line in sys.stdin:
         let (_, body) = call(&app, "POST", "/api/models", json!({"kind": "nonesuch"})).await;
         assert!(body["error"].is_string(), "{body}");
     }
+
+    /// A chat can be made with its own instructions and tools, hidden, under a parent; the normal
+    /// list leaves hidden chats out unless asked.
+    #[tokio::test]
+    async fn a_chat_can_be_made_hidden_with_its_own_instructions_under_a_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = test_app(dir.path());
+        let (_, parent) = call(&app, "POST", "/api/session", json!({})).await;
+        let parent = parent["session_id"].as_str().unwrap().to_string();
+
+        let (status, child) = call(
+            &app,
+            "POST",
+            "/api/session",
+            json!({"instructions": "be brief", "tools": {"deny": ["bash"]}, "hidden": true, "parent": parent}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let child = child["session_id"].as_str().unwrap().to_string();
+
+        let ids = |sessions: &serde_json::Value| -> Vec<String> {
+            sessions.as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap().to_string()).collect()
+        };
+        let (_, normal) = call(&app, "GET", "/api/sessions", json!(null)).await;
+        assert_eq!(ids(&normal), [parent.clone()], "hidden chats are left out");
+        let (_, all) = call(&app, "GET", "/api/sessions?all=1", json!(null)).await;
+        assert_eq!(ids(&all).len(), 2);
+        let (_, children) = call(&app, "GET", &format!("/api/sessions?parent={parent}"), json!(null)).await;
+        assert_eq!(ids(&children), [child.clone()]);
+        assert_eq!((children[0]["hidden"].clone(), children[0]["parent"].clone()), (json!(true), json!(parent)));
+        assert_eq!(normal[0]["hidden"], json!(false));
+
+        // A parent that does not exist, empty instructions, or a malformed tool list are refused.
+        let bad = |body: serde_json::Value| {
+            let app = app.clone();
+            async move { call(&app, "POST", "/api/session", body).await.0 }
+        };
+        assert_eq!(bad(json!({"parent": "00000000-0000-0000-0000-000000000000"})).await, StatusCode::BAD_REQUEST);
+        assert_eq!(bad(json!({"instructions": "   "})).await, StatusCode::BAD_REQUEST);
+        assert!(bad(json!({"tools": {"allow": [], "deny": []}})).await.is_client_error());
+
+        // Deleting the parent deletes nothing else.
+        assert_eq!(call(&app, "DELETE", &format!("/api/sessions/{parent}"), json!(null)).await.0, StatusCode::NO_CONTENT);
+        let (_, all) = call(&app, "GET", "/api/sessions?all=1", json!(null)).await;
+        assert_eq!(ids(&all), [child]);
+    }
 }

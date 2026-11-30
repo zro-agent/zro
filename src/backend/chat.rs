@@ -1,4 +1,4 @@
-use crate::backend::agent::{AgentSettings, MainAgent, ToolCallRecord};
+use crate::backend::agent::{AgentSettings, MainAgent, ToolCallRecord, ToolFilter};
 use crate::backend::extensions::{Extensions, SessionContext};
 use crate::backend::provider::ProviderConfig;
 use crate::backend::store::{Store, StoredSession};
@@ -35,6 +35,40 @@ pub struct ChatMessage {
     pub content: String,
 }
 
+/// What a chat can be given when it is made, beyond the global settings.
+#[derive(Debug, Clone, Default)]
+pub struct SessionOptions {
+    /// Replaces the agent's instructions for this chat only.
+    pub instructions: Option<String>,
+    /// Which tools this chat may use.
+    pub tools: Option<ToolFilter>,
+    /// Left out of the normal chat list (a chat a plugin made on someone's behalf).
+    pub hidden: bool,
+    /// The chat that started this one.
+    pub parent: Option<String>,
+}
+
+impl SessionOptions {
+    fn from_stored(stored: &StoredSession) -> Self {
+        let tools = stored.tools.as_deref().and_then(|json| {
+            serde_json::from_str(json).map_err(|error| tracing::warn!(%error, "ignoring a saved tool list")).ok()
+        });
+        Self {
+            instructions: stored.instructions.clone(),
+            tools,
+            hidden: stored.hidden,
+            parent: stored.parent.clone(),
+        }
+    }
+}
+
+/// Which chats a listing shows: the normal ones, `all` of them, or the children of `parent`.
+#[derive(Debug, Clone, Default)]
+pub struct SessionFilter {
+    pub all: bool,
+    pub parent: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SessionSummary {
     pub id: String,
@@ -44,6 +78,8 @@ pub struct SessionSummary {
     pub provider: String,
     pub message_count: usize,
     pub workspace: Option<String>,
+    pub parent: Option<String>,
+    pub hidden: bool,
 }
 
 pub struct ChatSession {
@@ -54,6 +90,7 @@ pub struct ChatSession {
     model_name: String,
     agent: MainAgent,
     settings: AgentSettings,
+    options: SessionOptions,
     workspace: Option<Workspace>,
     store: Arc<Store>,
     // Set by a cancel request; the running stream checks it between fragments.
@@ -87,10 +124,17 @@ impl ChatSession {
             model_name,
             agent,
             settings,
+            options: SessionOptions::default(),
             workspace,
             store,
             cancel,
         }
+    }
+
+    /// Gives a new or reloaded chat its own instructions, tool list, visibility and parent.
+    fn with_options(mut self, options: SessionOptions) -> Self {
+        self.options = options;
+        self
     }
 
     /// Streams the reply. The caller saves the turn with `finish_stream` once it ends,
@@ -188,12 +232,21 @@ impl ChatSession {
     fn rebuild(&mut self, extensions: &Extensions) {
         self.agent = MainAgent::with_extensions(
             self.provider.model(&self.model_name),
-            &self.settings,
+            &self.effective_settings(),
             self.workspace.as_ref(),
             self.cancel.clone(),
-            // Plugins called from this agent are told which chat is calling.
-            &extensions.for_session(&self.context()),
+            // Plugins called from this agent are told which chat is calling, and the chat's own
+            // tool list applies.
+            &extensions.for_session(&self.context(), self.options.tools.clone()),
         );
+    }
+
+    /// The agent settings this chat runs with: the global ones, unless it has its own instructions.
+    fn effective_settings(&self) -> AgentSettings {
+        AgentSettings {
+            instructions: self.options.instructions.clone().unwrap_or_else(|| self.settings.instructions.clone()),
+            ..self.settings.clone()
+        }
     }
 
     /// What plugins are told about this chat.
@@ -203,7 +256,7 @@ impl ChatSession {
             workspace: self.workspace.as_ref().and_then(|w| w.root().to_str()).map(str::to_string),
             model: self.model_name.clone(),
             provider: self.provider.id.clone(),
-            parent: None,
+            parent: self.options.parent.clone(),
         }
     }
 
@@ -232,14 +285,23 @@ impl ChatSession {
         self.rebuild(extensions);
     }
 
-    fn save(&self) -> Result<()> {
-        self.store.update_session(&StoredSession {
+    /// This chat as its database row.
+    fn stored(&self) -> StoredSession {
+        StoredSession {
             id: self.id.clone(),
             title: self.title.clone(),
             model: self.model_name.clone(),
             provider: self.provider.id.clone(),
             workspace: self.workspace.as_ref().and_then(|w| w.root().to_str()).map(str::to_string),
-        })
+            instructions: self.options.instructions.clone(),
+            tools: self.options.tools.as_ref().and_then(|filter| serde_json::to_string(filter).ok()),
+            hidden: self.options.hidden,
+            parent: self.options.parent.clone(),
+        }
+    }
+
+    fn save(&self) -> Result<()> {
+        self.store.update_session(&self.stored())
     }
 }
 
@@ -338,12 +400,28 @@ impl ChatManager {
         *self.workspace.write().await = workspace.cloned();
     }
 
+    /// A plain new chat, for tests; the app always goes through `create_session_with`.
+    #[cfg(test)]
     pub async fn create_session(
         &self,
         provider: &ProviderConfig,
         model: &str,
         settings: &AgentSettings,
     ) -> Result<String> {
+        self.create_session_with(provider, model, settings, SessionOptions::default()).await
+    }
+
+    /// A new chat with its own instructions, tool list, visibility or parent. A parent must exist.
+    pub async fn create_session_with(
+        &self,
+        provider: &ProviderConfig,
+        model: &str,
+        settings: &AgentSettings,
+        options: SessionOptions,
+    ) -> Result<String> {
+        if let Some(parent) = &options.parent {
+            anyhow::ensure!(self.store.session_exists(parent)?, "The parent chat does not exist");
+        }
         let id = Uuid::new_v4().to_string();
         let workspace = self.default_workspace().await;
         let session = ChatSession::new(
@@ -353,16 +431,11 @@ impl ChatManager {
             model.to_string(),
             provider.clone(),
             settings.clone(),
-            workspace.clone(),
+            workspace,
             self.store.clone(),
-        );
-        self.store.insert_session(&StoredSession {
-            id: id.clone(),
-            title: default_title(),
-            model: model.to_string(),
-            provider: provider.id.clone(),
-            workspace: workspace.and_then(|w| w.root().to_str().map(str::to_string)),
-        })?;
+        )
+        .with_options(options);
+        self.store.insert_session(&session.stored())?;
         self.sessions
             .write()
             .await
@@ -382,6 +455,7 @@ impl ChatManager {
             .get_session(id)?
             .ok_or_else(|| anyhow!("Session not found"))?;
         let messages = self.store.messages(id)?;
+        let options = SessionOptions::from_stored(&stored);
         // Keeps only the id until the next turn fills in the rest from the settings.
         let provider = ProviderConfig {
             id: stored.provider,
@@ -401,7 +475,8 @@ impl ChatManager {
             AgentSettings::default(),
             workspace,
             self.store.clone(),
-        );
+        )
+        .with_options(options);
         let handle = Arc::new(Mutex::new(session));
         let stored = self
             .sessions
@@ -468,7 +543,7 @@ impl ChatManager {
             turn.push("done", json!(null));
             // Plugins hear about it last, so a slow one never holds up the reply.
             if let Some((reply, context)) = finished {
-                manager.extensions().await.for_session(&context).after_turn(&content, &reply).await;
+                manager.extensions().await.for_session(&context, None).after_turn(&content, &reply).await;
             }
         });
         Ok(())
@@ -497,7 +572,7 @@ impl ChatManager {
         };
         // Plugins may rewrite the message for the model; history keeps what the user typed.
         let prompt = extensions
-            .for_session(&context)
+            .for_session(&context, None)
             .before_turn(content)
             .await
             .map_err(|reason| anyhow!(reason))?;
@@ -551,7 +626,14 @@ impl ChatManager {
         Ok((messages, turns.contains_key(session_id)))
     }
 
+    /// The chats people see: hidden ones (made by plugins) are left out. For tests; the app
+    /// lists through `list_sessions_matching`.
+    #[cfg(test)]
     pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>> {
+        self.list_sessions_matching(&SessionFilter::default()).await
+    }
+
+    pub async fn list_sessions_matching(&self, filter: &SessionFilter) -> Result<Vec<SessionSummary>> {
         let cached: HashMap<String, SessionSummary> = self
             .sessions
             .read()
@@ -575,6 +657,8 @@ impl ChatManager {
                                 .workspace
                                 .as_ref()
                                 .and_then(|w| w.root().to_str().map(str::to_string)),
+                            parent: session.options.parent.clone(),
+                            hidden: session.options.hidden,
                         },
                     )
                 })
@@ -594,7 +678,14 @@ impl ChatManager {
                     id: stored.id,
                     title: stored.title,
                     workspace: stored.workspace,
+                    parent: stored.parent,
+                    hidden: stored.hidden,
                 })
+            })
+            .filter(|summary| match (&filter.parent, filter.all) {
+                (Some(parent), _) => summary.parent.as_ref() == Some(parent),
+                (None, true) => true,
+                (None, false) => !summary.hidden,
             })
             .collect())
     }
@@ -698,8 +789,7 @@ mod tests {
                 id: "s1".into(),
                 title: "t".into(),
                 model: "default".into(),
-                provider: String::new(),
-                workspace: None,
+                ..StoredSession::default()
             })
             .unwrap();
         let mut session = ChatSession::new(
@@ -978,5 +1068,47 @@ mod tests {
         }
         let reopened = open(dir.path()).list_sessions().await.unwrap();
         assert_eq!((reopened[0].provider.as_str(), reopened[0].model.as_str()), ("other", "m2"));
+    }
+
+    /// A chat's own instructions replace the agent's for that chat, survive the global settings
+    /// being applied every turn, and come back after a restart with the tool list.
+    #[tokio::test]
+    async fn a_chats_own_instructions_and_tools_survive_turns_and_restarts() {
+        use crate::backend::agent::ToolFilter;
+        let (dir, manager) = manager();
+        let options = super::SessionOptions {
+            instructions: Some("answer in haiku".into()),
+            tools: Some(ToolFilter::Allow(vec!["read".into()])),
+            hidden: true,
+            parent: None,
+        };
+        let id = manager
+            .create_session_with(&test_provider(), "m", &AgentSettings::default(), options)
+            .await
+            .unwrap();
+
+        let session = manager.session(&id).await.unwrap();
+        {
+            let mut session = session.lock().await;
+            assert_eq!(session.effective_settings().instructions, "answer in haiku");
+            // The global settings are applied again each turn; the override stays.
+            let global = AgentSettings { instructions: "global".into(), ..AgentSettings::default() };
+            session.apply_settings(&test_provider(), &global, &Extensions::none());
+            assert_eq!(session.effective_settings().instructions, "answer in haiku");
+            assert_eq!(session.settings.instructions, "global");
+        }
+
+        let reopened = open(dir.path());
+        let session = reopened.session(&id).await.unwrap();
+        let session = session.lock().await;
+        assert_eq!(session.options.instructions.as_deref(), Some("answer in haiku"));
+        assert_eq!(session.options.tools, Some(ToolFilter::Allow(vec!["read".into()])));
+        assert!(session.options.hidden);
+
+        // A chat without its own instructions follows the global ones.
+        drop(session);
+        let plain = reopened.create_session(&test_provider(), "m", &AgentSettings::default()).await.unwrap();
+        let plain = reopened.session(&plain).await.unwrap();
+        assert_eq!(plain.lock().await.effective_settings().instructions, AgentSettings::default().instructions);
     }
 }

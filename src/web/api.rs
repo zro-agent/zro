@@ -4,8 +4,8 @@ use crate::backend::config::AppConfig;
 use crate::backend::provider::{self, Auth};
 use crate::backend::workspace::Workspace;
 use crate::backend::{
-    agent::{AgentSettings, validate_agent_settings},
-    chat::ChatMessage,
+    agent::{AgentSettings, ToolFilter, validate_agent_settings},
+    chat::{ChatMessage, SessionFilter, SessionOptions},
     extensions::{TOOL_SEARCH, TOOL_SEARCH_ABOUT, USE_TOOL, USE_TOOL_ABOUT},
     turn::Busy,
 };
@@ -301,7 +301,16 @@ pub(super) async fn create_session(
     State(state): State<AppState>,
     Json(req): Json<CreateSessionRequest>,
 ) -> Result<Json<CreateSessionResponse>, (StatusCode, String)> {
-    let session_id = new_session(&state, req.model, req.provider.as_deref()).await?;
+    let options = SessionOptions {
+        instructions: req.instructions,
+        tools: req.tools,
+        hidden: req.hidden.unwrap_or(false),
+        parent: req.parent,
+    };
+    if options.instructions.as_deref().is_some_and(|text| text.trim().is_empty() || text.chars().count() > 20_000) {
+        return Err(bad_request(anyhow::anyhow!("instructions must be 1 to 20,000 characters")));
+    }
+    let session_id = new_session(&state, req.model, req.provider.as_deref(), options).await?;
     Ok(Json(CreateSessionResponse { session_id }))
 }
 
@@ -309,21 +318,33 @@ async fn new_session(
     state: &AppState,
     requested_model: Option<String>,
     provider_id: Option<&str>,
+    options: SessionOptions,
 ) -> Result<String, (StatusCode, String)> {
     let saved = state.config.read().await.clone();
     let provider = saved.provider_named(provider_id).map_err(bad_request)?;
     let model = requested_model.unwrap_or_else(|| saved.model.clone());
     state
         .chat_manager
-        .create_session(provider, &model, &saved.main_agent)
+        .create_session_with(provider, &model, &saved.main_agent, options)
         .await
-        .map_err(internal)
+        .map_err(|error| {
+            // The only refusal a caller can cause is naming a parent that is not there.
+            if error.to_string().contains("parent") { bad_request(error) } else { internal(error) }
+        })
 }
 
 #[derive(Deserialize)]
 pub(super) struct CreateSessionRequest {
     model: Option<String>,
     provider: Option<String>,
+    /// Instructions for this chat only, replacing the agent's.
+    instructions: Option<String>,
+    /// `{"allow": [names]}` or `{"deny": [names]}`: the tools this chat may use.
+    tools: Option<ToolFilter>,
+    /// Keep the chat out of the normal list (for chats a plugin makes).
+    hidden: Option<bool>,
+    /// The chat that starts this one; it must exist.
+    parent: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -335,9 +356,22 @@ pub(super) struct CreateSessionResponse {
 // (see axum Handler impls), so a fallible version here rejects the whole router.
 pub(super) async fn list_sessions(
     State(state): State<AppState>,
+    Query(query): Query<ListQuery>,
 ) -> impl axum::response::IntoResponse {
+    let filter = SessionFilter {
+        all: query.all.is_some_and(|value| value == "1" || value == "true"),
+        parent: query.parent.filter(|parent| !parent.is_empty()),
+    };
     // An error here means an unreadable sessions directory; an empty list keeps the endpoint infallible.
-    Json(state.chat_manager.list_sessions().await.unwrap_or_default())
+    Json(state.chat_manager.list_sessions_matching(&filter).await.unwrap_or_default())
+}
+
+#[derive(Deserialize)]
+pub(super) struct ListQuery {
+    /// `1` includes hidden chats.
+    all: Option<String>,
+    /// Only the chats started by this one (hidden or not).
+    parent: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -447,7 +481,7 @@ pub(super) async fn chat_handler(
     }
     let session_id = match req.session_id.filter(|id| !id.is_empty()) {
         Some(id) => id,
-        None => new_session(&state, req.model.clone(), req.provider.as_deref()).await?,
+        None => new_session(&state, req.model.clone(), req.provider.as_deref(), SessionOptions::default()).await?,
     };
     let (providers, settings) = {
         let config = state.config.read().await;

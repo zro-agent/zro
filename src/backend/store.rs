@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 /// One row of `sessions`.
+#[derive(Default)]
 pub struct StoredSession {
     pub id: String,
     pub title: String,
@@ -12,6 +13,44 @@ pub struct StoredSession {
     /// Id of the provider the chat last used; empty means the default.
     pub provider: String,
     pub workspace: Option<String>,
+    /// Instructions for this chat only, replacing the agent's.
+    pub instructions: Option<String>,
+    /// The tool allow/deny list for this chat, as JSON.
+    pub tools: Option<String>,
+    /// A chat made by a plugin on someone's behalf, left out of the normal chat list.
+    pub hidden: bool,
+    /// The chat that started this one.
+    pub parent: Option<String>,
+}
+
+/// The `sessions` columns, in the order `from_row` reads them.
+const SESSION_COLUMNS: &str = "id, title, model, provider, workspace, instructions, tools, hidden, parent";
+
+fn session_from_row(row: &Row) -> rusqlite::Result<StoredSession> {
+    Ok(StoredSession {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        model: row.get(2)?,
+        provider: row.get(3)?,
+        workspace: row.get(4)?,
+        instructions: row.get(5)?,
+        tools: row.get(6)?,
+        hidden: row.get(7)?,
+        parent: row.get(8)?,
+    })
+}
+
+/// Columns added after the first release: older databases get each one once.
+fn add_column(connection: &Connection, name: &str, definition: &str) -> Result<()> {
+    let present: bool = connection.query_row(
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('sessions') WHERE name = ?1",
+        params![name],
+        |row| row.get(0),
+    )?;
+    if !present {
+        connection.execute(&format!("ALTER TABLE sessions ADD COLUMN {name} {definition}"), [])?;
+    }
+    Ok(())
 }
 
 pub struct Store {
@@ -45,15 +84,11 @@ impl Store {
                  value TEXT NOT NULL
              );",
         )?;
-        // Added after the first release: older databases get the column once.
-        let has_provider: bool = connection.query_row(
-            "SELECT COUNT(*) > 0 FROM pragma_table_info('sessions') WHERE name = 'provider'",
-            [],
-            |row| row.get(0),
-        )?;
-        if !has_provider {
-            connection.execute("ALTER TABLE sessions ADD COLUMN provider TEXT NOT NULL DEFAULT ''", [])?;
-        }
+        add_column(&connection, "provider", "TEXT NOT NULL DEFAULT ''")?;
+        add_column(&connection, "instructions", "TEXT")?;
+        add_column(&connection, "tools", "TEXT")?;
+        add_column(&connection, "hidden", "INTEGER NOT NULL DEFAULT 0")?;
+        add_column(&connection, "parent", "TEXT")?;
         let store = Self {
             connection: Mutex::new(connection),
         };
@@ -68,37 +103,16 @@ impl Store {
 
     pub fn list_sessions(&self) -> Result<Vec<StoredSession>> {
         let connection = self.lock();
-        let mut statement = connection.prepare(
-            "SELECT id, title, model, provider, workspace FROM sessions ORDER BY lower(title), created_at",
-        )?;
-        let rows = statement.query_map([], |row| {
-            Ok(StoredSession {
-                id: row.get(0)?,
-                title: row.get(1)?,
-                model: row.get(2)?,
-                provider: row.get(3)?,
-                workspace: row.get(4)?,
-            })
-        })?;
+        let mut statement = connection
+            .prepare(&format!("SELECT {SESSION_COLUMNS} FROM sessions ORDER BY lower(title), created_at"))?;
+        let rows = statement.query_map([], session_from_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     pub fn get_session(&self, id: &str) -> Result<Option<StoredSession>> {
         let connection = self.lock();
         let found = connection
-            .query_row(
-                "SELECT id, title, model, provider, workspace FROM sessions WHERE id = ?1",
-                params![id],
-                |row| {
-                    Ok(StoredSession {
-                        id: row.get(0)?,
-                        title: row.get(1)?,
-                        model: row.get(2)?,
-                        provider: row.get(3)?,
-                        workspace: row.get(4)?,
-                    })
-                },
-            )
+            .query_row(&format!("SELECT {SESSION_COLUMNS} FROM sessions WHERE id = ?1"), params![id], session_from_row)
             .optional()?;
         Ok(found)
     }
@@ -125,16 +139,23 @@ impl Store {
 
     pub fn insert_session(&self, session: &StoredSession) -> Result<()> {
         self.lock().execute(
-            "INSERT INTO sessions (id, title, model, provider, workspace) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![session.id, session.title, session.model, session.provider, session.workspace],
+            &format!("INSERT INTO sessions ({SESSION_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"),
+            params![
+                session.id, session.title, session.model, session.provider, session.workspace,
+                session.instructions, session.tools, session.hidden, session.parent
+            ],
         )?;
         Ok(())
     }
 
     pub fn update_session(&self, session: &StoredSession) -> Result<()> {
         self.lock().execute(
-            "UPDATE sessions SET title = ?2, model = ?3, provider = ?4, workspace = ?5 WHERE id = ?1",
-            params![session.id, session.title, session.model, session.provider, session.workspace],
+            "UPDATE sessions SET title = ?2, model = ?3, provider = ?4, workspace = ?5,
+             instructions = ?6, tools = ?7, hidden = ?8, parent = ?9 WHERE id = ?1",
+            params![
+                session.id, session.title, session.model, session.provider, session.workspace,
+                session.instructions, session.tools, session.hidden, session.parent
+            ],
         )?;
         Ok(())
     }
@@ -245,8 +266,8 @@ impl Store {
                 id: stored.id.clone(),
                 title: stored.title,
                 model: stored.model,
-                provider: String::new(),
                 workspace: stored.workspace,
+                ..StoredSession::default()
             };
             self.insert_session(&session)?;
             let connection = self.lock();
@@ -289,7 +310,7 @@ struct LegacySession {
 
 #[cfg(test)]
 mod tests {
-    use super::Store;
+    use super::{Store, StoredSession};
 
     #[test]
     fn json_sessions_are_imported_once() {
@@ -327,8 +348,7 @@ mod tests {
             id: "s1".into(),
             title: "Chat".into(),
             model: "m".into(),
-            provider: String::new(),
-            workspace: None,
+            ..StoredSession::default()
         };
         store.insert_session(&session).unwrap();
         store.append_turn("s1", "one", "1", &[]).unwrap();
@@ -369,5 +389,48 @@ mod tests {
             .put_setting("config", &serde_json::json!({"model": "second"}))
             .unwrap();
         assert_eq!(store.setting("config").unwrap().unwrap()["model"], "second");
+    }
+
+    #[test]
+    fn a_chats_own_settings_round_trip_through_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store.insert_session(&StoredSession { id: "parent".into(), title: "P".into(), ..StoredSession::default() }).unwrap();
+        let child = StoredSession {
+            id: "child".into(),
+            title: "C".into(),
+            instructions: Some("be brief".into()),
+            tools: Some(r#"{"deny":["bash"]}"#.into()),
+            hidden: true,
+            parent: Some("parent".into()),
+            ..StoredSession::default()
+        };
+        store.insert_session(&child).unwrap();
+        let loaded = store.get_session("child").unwrap().unwrap();
+        assert_eq!(loaded.instructions.as_deref(), Some("be brief"));
+        assert_eq!(loaded.tools.as_deref(), Some(r#"{"deny":["bash"]}"#));
+        assert!(loaded.hidden);
+        assert_eq!(loaded.parent.as_deref(), Some("parent"));
+        assert!(!store.get_session("parent").unwrap().unwrap().hidden);
+    }
+
+    /// A database from before these settings existed gains the columns and keeps its chats.
+    #[test]
+    fn an_older_database_gets_the_new_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = rusqlite::Connection::open(dir.path().join("data.db")).unwrap();
+        old.execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, model TEXT NOT NULL,
+                 workspace TEXT, created_at INTEGER NOT NULL DEFAULT (unixepoch()));
+             INSERT INTO sessions (id, title, model) VALUES ('old', 'Old chat', 'm');",
+        )
+        .unwrap();
+        drop(old);
+        let store = Store::open(dir.path()).unwrap();
+        let loaded = store.get_session("old").unwrap().unwrap();
+        assert_eq!((loaded.title.as_str(), loaded.provider.as_str(), loaded.hidden), ("Old chat", "", false));
+        assert!(loaded.instructions.is_none() && loaded.tools.is_none() && loaded.parent.is_none());
+        // Opening it again changes nothing.
+        Store::open(dir.path()).unwrap();
     }
 }

@@ -33,6 +33,23 @@ use crate::backend::{
     workspace::Workspace,
 };
 
+/// Which tools one chat may use: only the listed ones, or everything but them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolFilter {
+    Allow(Vec<String>),
+    Deny(Vec<String>),
+}
+
+impl ToolFilter {
+    pub fn permits(&self, tool: &str) -> bool {
+        match self {
+            Self::Allow(names) => names.iter().any(|name| name == tool),
+            Self::Deny(names) => !names.iter().any(|name| name == tool),
+        }
+    }
+}
+
 /// What a hook may answer about one tool call: let it run, refuse it, or run it
 /// with other arguments.
 #[derive(Debug, Clone, PartialEq)]
@@ -329,6 +346,10 @@ pub(crate) fn tools(workspace: Option<&Workspace>, extensions: &Extensions) -> V
     tools.retain(|tool| !plugin_tools.iter().any(|plugin| plugin.name() == tool.name()));
     tools.extend(plugin_tools);
     tools.extend(extensions.deferred_access());
+    // A chat's own allow/deny list applies to everything above, `tool_search` and `use_tool` too.
+    if let Some(filter) = extensions.tool_filter() {
+        tools.retain(|tool| filter.permits(&tool.name().to_string()));
+    }
     tools
 }
 
@@ -408,5 +429,33 @@ mod tests {
                 .is_some_and(|message| **message == Message::user("current question"))
         );
     }
-}
 
+    #[test]
+    fn a_tool_filter_allows_only_the_listed_or_denies_only_the_listed() {
+        let allow = super::ToolFilter::Allow(vec!["read".into()]);
+        assert!(allow.permits("read") && !allow.permits("bash"));
+        let deny = super::ToolFilter::Deny(vec!["bash".into()]);
+        assert!(!deny.permits("bash") && deny.permits("read"));
+        // The wire shape callers send.
+        let parsed: super::ToolFilter = serde_json::from_str(r#"{"deny":["bash","write"]}"#).unwrap();
+        assert_eq!(parsed, super::ToolFilter::Deny(vec!["bash".into(), "write".into()]));
+        assert!(serde_json::from_str::<super::ToolFilter>(r#"{"allow":[],"deny":[]}"#).is_err());
+    }
+
+    #[test]
+    fn a_chats_tool_list_limits_what_the_model_is_offered() {
+        use crate::backend::extensions::SessionContext;
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = crate::backend::workspace::Workspace::open(dir.path().to_str().unwrap()).unwrap();
+        let names = |filter: Option<super::ToolFilter>| {
+            let extensions = Extensions::none().for_session(&SessionContext::default(), filter);
+            let mut names: Vec<String> =
+                super::tools(Some(&workspace), &extensions).iter().map(|tool| tool.name().to_string()).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(None), ["bash", "edit", "read", "write"]);
+        assert_eq!(names(Some(super::ToolFilter::Allow(vec!["read".into(), "edit".into()]))), ["edit", "read"]);
+        assert_eq!(names(Some(super::ToolFilter::Deny(vec!["bash".into(), "write".into()]))), ["edit", "read"]);
+    }
+}
