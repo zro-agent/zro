@@ -277,6 +277,7 @@ flowchart TD
 | `/api/extensions` | GET | `get_extensions` | loaded plugins, their pages `{title, path, url}` + tool names |
 | `/ext/:plugin/*path` | GET | plugin pages | read-only files from the plugin's `web/` folder, `no-cache`, same guard |
 | `/api/extensions` | POST | `reload_extensions` | reload plugins, rebuild idle agents |
+| `/api/sessions/:id/tools/:name` | POST | `run_tool` | runs one tool in a chat outside a turn (a plugin's script); the chat's tool list and the hooks apply; `200 {result}` or `400` with the reason |
 | `/api/ext/:plugin/rpc` | POST | `plugin_rpc` | a plugin page's request, sent to that plugin as an `rpc` message; `200` with its `result`, `400` with its `error`; same guard |
 | `/api/models` | GET · POST | models of a saved provider (`?provider=`) / of unsaved form values | provider |
 

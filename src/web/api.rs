@@ -756,6 +756,17 @@ pub(super) async fn plugin_rpc(
     }
 }
 
+/// A plugin's script runs one tool in a chat: the body is the tool's arguments, the answer
+/// is `{"result": text}`, and a refusal or failure is `400` with the reason.
+pub(super) async fn run_tool(
+    State(state): State<AppState>,
+    UrlPath((session_id, name)): UrlPath<(String, String)>,
+    Json(args): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let result = state.chat_manager.run_tool(&session_id, &name, args).await.map_err(bad_request)?;
+    Ok(Json(serde_json::json!({"result": result})))
+}
+
 #[derive(Deserialize)]
 pub(super) struct ShownModelsBody {
     /// The models to offer; `null` offers every model the provider lists.

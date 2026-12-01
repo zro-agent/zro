@@ -56,6 +56,7 @@ pub fn create_router(state: AppState) -> Router {
         )
         .route("/api/workspaces/default", put(api::set_default_workspace))
         .route("/api/tools", get(api::get_tools))
+        .route("/api/sessions/:id/tools/:name", post(api::run_tool))
         .route("/api/ext/:plugin/rpc", post(api::plugin_rpc))
         .route("/api/extensions", get(api::get_extensions).post(api::reload_extensions))
         .route("/api/agent/default", get(api::get_default_agent_settings))
@@ -480,6 +481,56 @@ for line in sys.stdin:
         assert_eq!((status, body), (StatusCode::OK, json!({"got": {"action": "status"}})));
         assert_eq!(call(&app, "POST", "/api/ext/rp/rpc", json!({"fail": true})).await.0, StatusCode::BAD_REQUEST);
         assert_eq!(call(&app, "POST", "/api/ext/nobody/rpc", json!({})).await.0, StatusCode::BAD_REQUEST);
+    }
+
+    /// A script can run a tool in a chat: built-in, deferred plugin tool, guarded by hooks, or refused.
+    #[tokio::test]
+    async fn a_tool_can_be_run_in_a_chat_from_outside_a_turn() {
+        use crate::backend::extensions::Extension;
+        let (dir, plugin, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(
+            plugin.path().join("plugin.py"),
+            r#"
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if m["type"] == "init":
+        reply = {"name": "tr", "hooks": ["before_tool_call"], "tools": [{"name": "later", "deferred": True}]}
+    elif m["type"] == "tool":
+        reply = {"result": "ran " + json.dumps(m["args"])}
+    elif m["payload"]["tool"] == "bash":
+        reply = {"action": "block", "reason": "no shell"}
+    else:
+        reply = {"action": "allow"}
+    print(json.dumps(reply), flush=True)
+"#,
+        )
+        .unwrap();
+        let store = std::sync::Arc::new(crate::backend::store::Store::open(dir.path()).unwrap());
+        let manager = std::sync::Arc::new(ChatManager::new(store.clone()).unwrap());
+        manager
+            .set_extensions(vec![std::sync::Arc::new(Extension::start(plugin.path().to_path_buf()).await.unwrap())])
+            .await;
+        let app = create_router(AppState {
+            chat_manager: manager,
+            config: std::sync::Arc::new(tokio::sync::RwLock::new(crate::backend::config::AppConfig::default())),
+            store,
+        });
+        let root = std::fs::canonicalize(folder.path()).unwrap().to_string_lossy().to_string();
+        call(&app, "POST", "/api/workspaces", json!({"path": root})).await;
+        let (_, created) = call(&app, "POST", "/api/session", json!({})).await;
+        let url = |tool: &str| format!("/api/sessions/{}/tools/{tool}", created["session_id"].as_str().unwrap());
+
+        let (status, _) = call(&app, "POST", &url("write"), json!({"path": "a.txt", "content": "hi"})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(std::fs::read_to_string(folder.path().join("a.txt")).unwrap(), "hi");
+        let (_, read) = call(&app, "POST", &url("read"), json!({"path": "a.txt"})).await;
+        assert!(read["result"].as_str().unwrap().contains("hi"), "{read}");
+        let (_, later) = call(&app, "POST", &url("later"), json!({"x": 1})).await;
+        assert_eq!(later["result"], json!("ran {\"x\": 1}"), "a deferred tool runs through use_tool");
+        assert_eq!(call(&app, "POST", &url("bash"), json!({"command": "ls"})).await.0, StatusCode::BAD_REQUEST, "the hook blocks it");
+        assert_eq!(call(&app, "POST", &url("nope"), json!({})).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(call(&app, "POST", "/api/sessions/missing/tools/read", json!({})).await.0, StatusCode::BAD_REQUEST);
     }
 
     /// The tools list always names the four built-ins and the two search tools, folder or not.

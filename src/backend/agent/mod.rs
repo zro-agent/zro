@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use async_stream::stream;
 use futures::{StreamExt, future::BoxFuture};
 use rig_agent::agent::{
@@ -7,7 +7,7 @@ use rig_agent::agent::{
 };
 use rig_agent::{
     Agent as RigAgent, AgentBuilder,
-    tool::{DynamicTool, ToolErrorKind, ToolOutput},
+    tool::{DynamicTool, RegisteredTool, ToolErrorKind, ToolOutput},
 };
 use rig_core::{
     DynModel,
@@ -17,6 +17,7 @@ use rig_core::{
     message::ToolCall,
     operation::Completion,
     streaming::{Item, StreamEvent},
+    tool::ToolContext,
     wasm_compat::{WasmBoxedStream, WasmCompatSend},
 };
 use serde::{Deserialize, Serialize};
@@ -388,6 +389,41 @@ pub(crate) fn tools(workspace: Option<&Workspace>, extensions: &Extensions) -> V
         tools.retain(|tool| filter.permits(&tool.name().to_string()));
     }
     tools
+}
+
+/// Runs one tool outside a model turn, for a plugin's script. The chat's tool list and the
+/// plugins' hooks apply as they do to the model's own calls; a deferred tool is run the way
+/// the model runs it, through `use_tool`.
+pub(crate) async fn run_tool(workspace: Option<&Workspace>, extensions: &Extensions, name: &str, mut args: Value) -> Result<String> {
+    let hook = extensions.hook();
+    if let Some(hook) = &hook {
+        match (hook.decide)(HookEvent { tool: name.to_string(), args: args.to_string(), result: None }).await {
+            HookDecision::Allow => {}
+            HookDecision::Block { reason } => bail!("{reason}"),
+            HookDecision::Modify { args: patched } => args = patched,
+        }
+    }
+    let offered = tools(workspace, extensions);
+    let by_name = |wanted: &str| offered.iter().find(|tool| tool.name().to_string() == wanted).cloned();
+    let (tool, args) = match by_name(name) {
+        Some(tool) => (tool, args),
+        None => match by_name(USE_TOOL) {
+            Some(tool) => (tool, serde_json::json!({"name": name, "args": args})),
+            None => bail!("No tool named {name}"),
+        },
+    };
+    let result = RegisteredTool::from_dynamic(tool).execute(args.to_string(), &mut ToolContext::default()).await;
+    if let Some(error) = result.error() {
+        bail!("{error}");
+    }
+    let mut text = result.output().as_content().iter().map(|part| part.to_text("[image]")).collect::<Vec<_>>().join("\n");
+    if let Some(hook) = &hook
+        && let HookDecision::Modify { args } =
+            (hook.decide)(HookEvent { tool: name.to_string(), args: String::new(), result: Some(text.clone()) }).await
+    {
+        text = args.as_str().unwrap_or_default().to_string();
+    }
+    Ok(text)
 }
 
 /// What the chat shows for a call: a `use_tool` wrapper is recorded as the tool it ran.

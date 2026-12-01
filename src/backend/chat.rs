@@ -688,6 +688,23 @@ impl ChatManager {
             .collect())
     }
 
+    /// Runs one tool in a chat's folder, outside any turn (a plugin's script calling a tool).
+    /// Reads the saved chat, not the live one, because a running turn holds the live one.
+    pub async fn run_tool(&self, session_id: &str, name: &str, args: serde_json::Value) -> Result<String> {
+        anyhow::ensure!(valid_id(session_id), "Session not found");
+        let stored = self.store.get_session(session_id)?.ok_or_else(|| anyhow!("Session not found"))?;
+        let workspace = stored.workspace.as_deref().map(Workspace::open).transpose()?;
+        let context = SessionContext {
+            session_id: stored.id.clone(),
+            workspace: stored.workspace.clone(),
+            model: stored.model.clone(),
+            provider: stored.provider.clone(),
+            parent: stored.parent.clone(),
+        };
+        let extensions = self.extensions().await.for_session(&context, SessionOptions::from_stored(&stored).tools);
+        crate::backend::agent::run_tool(workspace.as_ref(), &extensions, name, args).await
+    }
+
     /// Drops a reply the user no longer wants; the stream stops on its next poll.
     pub async fn cancel_reply(&self, session_id: &str) -> Result<()> {
         anyhow::ensure!(self.sessions.read().await.contains_key(session_id), "Session not found");

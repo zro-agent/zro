@@ -259,6 +259,15 @@ to:
 - **Security:** this is the same trust level as a plugin page: the whole API, including
   starting turns that run shell commands.
 
+**Running a tool from a plugin.** `POST /api/sessions/<id>/tools/<name>` with the tool's
+arguments as the JSON body runs one tool in that chat's folder and answers
+`{"result":"text"}`; a refusal or failure is `400` with the reason as text. Built-ins, plugin
+tools and deferred tools all work, the chat's own tool list applies, and `before_tool_call` /
+`after_tool_result` hooks see the call as if the model had made it. It works while the chat's
+turn is running, so a tool of yours can call other tools mid-turn. A plugin handles one call at
+a time (§2.3), so a tool must not call another tool of its own plugin: that fails with
+`plugin is busy`.
+
 ### 2.8 Per-chat overrides (`POST /api/session`)
 
 A plugin (or page) can start a chat that differs from the global settings. All fields are
