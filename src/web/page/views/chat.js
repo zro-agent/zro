@@ -227,12 +227,6 @@ const zroChat = (() => {
       }
     }
 
-    function label(text) {
-      const element = document.createElement("strong");
-      element.textContent = text;
-      return element;
-    }
-
     function bubble() {
       const article = document.createElement("article");
       article.className = "turn";
@@ -240,7 +234,7 @@ const zroChat = (() => {
       inner.className = "turn-inner";
       const body = document.createElement("div");
       body.className = "prose";
-      inner.append(label("zro"), body);
+      inner.append(body);
       article.append(inner);
       return { article, inner, body };
     }
@@ -276,7 +270,7 @@ const zroChat = (() => {
       article.className = role === "user" ? "turn user" : "turn";
       const inner = document.createElement("div");
       inner.className = "turn-inner";
-      inner.append(...notes.map((note) => toolNote(note.content, note.result)), label(role === "user" ? "You" : "zro"));
+      inner.append(...notes.map((note) => toolNote(note.content, note.result)));
       const body = document.createElement("div");
       body.className = "prose";
       if (role === "user" || content.startsWith("Error: ")) body.textContent = content;

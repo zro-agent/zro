@@ -304,22 +304,6 @@ button:disabled {
   line-height: 1.7;
 }
 
-/* Only the "You" / "zro" label: a <strong> the model writes in a reply is plain bold. */
-.turn-inner > strong {
-  display: block;
-  font-size: 12px;
-  color: var(--text-dim);
-  margin-bottom: 2px;
-}
-
-.turn.user .turn-inner > strong {
-  color: var(--accent);
-}
-
-.turn:not(.user) .turn-inner > strong {
-  color: var(--accent);
-}
-
 /* A tool call: the top line of the bubble it produced, quieter than the answer. */
 .turn-note {
   padding: 1px 6px;
