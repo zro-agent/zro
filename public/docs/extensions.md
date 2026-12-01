@@ -63,6 +63,13 @@ Plugin → host:
 
 - `tools` may be empty. Each entry becomes one Rig `DynamicTool`, unless it is
   `"deferred": true` (see §2.4).
+- A tool named like a built-in (`read`, `write`, `edit`, `bash`) replaces it for every chat, so a
+  plugin can swap any default tool, unless the tool is deferred.
+- `instructions` is optional: `{"mode":"append"|"replace","text":"..."}` (`append` by default; blank text is
+  ignored). `append` adds `text` after the agent's instructions, in folder order. `replace` puts
+  `text` in place of the default instructions, the first plugin to ask winning; a chat that has
+  its own instructions (§2.8) keeps them, and appended text still follows. Read once at `init`, so
+  change it by reloading the plugin.
 - `pages` is optional: static pages served from the plugin's `web/` folder (see §2.5).
 - `hooks` lists the events the plugin wants: `before_tool_call`, `after_tool_result`,
   `before_turn`, `after_turn`, `turn_cancelled`. Unknown names are ignored.

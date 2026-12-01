@@ -232,9 +232,11 @@ impl ChatSession {
     /// Builds a fresh agent from the current model, settings, folder and plugins.
     /// History lives in `messages`, so nothing is lost by rebuilding.
     fn rebuild(&mut self, extensions: &Extensions) {
+        let mut settings = self.effective_settings();
+        settings.instructions = extensions.instructions(settings.instructions, self.options.instructions.is_some());
         self.agent = MainAgent::with_extensions(
             self.provider.model(&self.model_name),
-            &self.effective_settings(),
+            &settings,
             self.workspace.as_ref(),
             self.cancel.clone(),
             // Plugins called from this agent are told which chat is calling, and the chat's own

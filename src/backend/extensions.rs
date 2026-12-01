@@ -87,6 +87,24 @@ struct InitReply {
     /// Seconds a tool call or `rpc` may take; the default is 10.
     #[serde(default)]
     timeout: Option<u64>,
+    #[serde(default)]
+    instructions: Option<PluginInstructions>,
+}
+
+/// Text a plugin adds to the agent's instructions, or puts in their place.
+#[derive(Debug, Clone, Deserialize)]
+struct PluginInstructions {
+    #[serde(default)]
+    mode: InstructionsMode,
+    text: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum InstructionsMode {
+    #[default]
+    Append,
+    Replace,
 }
 
 #[derive(Deserialize)]
@@ -148,6 +166,7 @@ pub struct Extension {
     tools: Vec<PluginTool>,
     hooks: Vec<String>,
     pages: Vec<PluginPage>,
+    instructions: Option<PluginInstructions>,
     /// How long a tool call or `rpc` may take.
     call_timeout: Duration,
     process: Mutex<Option<Process>>,
@@ -200,6 +219,7 @@ impl Extension {
             tools: init.tools,
             hooks: init.hooks,
             pages,
+            instructions: init.instructions.filter(|instructions| !instructions.text.trim().is_empty()),
             call_timeout: init.timeout.map_or(CALL_TIMEOUT, |seconds| Duration::from_secs(seconds.clamp(1, MAX_TOOL_SECONDS))),
             process: Mutex::new(Some(process)),
         })
@@ -403,6 +423,19 @@ impl Extensions {
             filter: filter.map(Arc::new),
             ..self.clone()
         }
+    }
+
+    /// The agent's instructions with the plugins' text applied, in folder order. A `replace`
+    /// swaps the default instructions (the first plugin to ask wins); a chat that has its own
+    /// (`own`) keeps them. An `append` is added after whatever the chat runs with.
+    pub fn instructions(&self, base: String, own: bool) -> String {
+        let asked = || self.plugins.iter().filter_map(|plugin| plugin.instructions.as_ref());
+        let replaced = asked().find(|asked| asked.mode == InstructionsMode::Replace).filter(|_| !own);
+        let mut text = replaced.map_or(base, |asked| asked.text.clone());
+        for asked in asked().filter(|asked| asked.mode == InstructionsMode::Append) {
+            text = format!("{text}\n\n{}", asked.text);
+        }
+        text
     }
 
     /// The chat's allow/deny list, applied by `agent::tools` to everything the model is offered.
@@ -867,6 +900,22 @@ for line in sys.stdin:
     }
 
     /// Plugin tools do not need a folder, and one named like a built-in replaces it.
+    #[tokio::test]
+    async fn plugins_append_to_or_replace_the_default_instructions() {
+        let start = |init: &str| {
+            let dir = folder(&[("plugin.py", &format!("import json, sys\nfor line in sys.stdin:\n    print(json.dumps({init}), flush=True)\n"))]);
+            async move { Arc::new(Extension::start(dir.path().to_path_buf()).await.unwrap()) }
+        };
+        let add = start(r#"{"name": "a", "instructions": {"text": "be brief"}}"#).await;
+        let swap = start(r#"{"name": "s", "instructions": {"mode": "replace", "text": "you are a poet"}}"#).await;
+        let blank = start(r#"{"name": "b", "instructions": {"text": "  "}}"#).await;
+        assert_eq!(Extensions::new(vec![blank.clone()]).instructions("base".into(), false), "base");
+        assert_eq!(Extensions::new(vec![add.clone()]).instructions("base".into(), false), "base\n\nbe brief");
+        let both = Extensions::new(vec![add, swap]);
+        assert_eq!(both.instructions("base".into(), false), "you are a poet\n\nbe brief");
+        assert_eq!(both.instructions("mine".into(), true), "mine\n\nbe brief", "a chat's own instructions survive a replace");
+    }
+
     #[tokio::test]
     async fn plugin_tools_stand_alone_and_replace_built_ins_of_the_same_name() {
         let dir = folder(&[(
