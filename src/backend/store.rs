@@ -196,6 +196,21 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Replaces a session's whole transcript with these (role, content) rows, in one transaction.
+    pub fn replace_messages(&self, session_id: &str, rows: &[(&str, &str)]) -> Result<()> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        transaction.execute("DELETE FROM messages WHERE session_id = ?1", params![session_id])?;
+        for (role, content) in rows {
+            transaction.execute(
+                "INSERT INTO messages (id, session_id, role, content) VALUES (?1, ?2, ?3, ?4)",
+                params![uuid::Uuid::new_v4().to_string(), session_id, role, content],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Appends one turn as a single transaction, so a half-saved turn never appears.
     /// `calls` are the tool calls behind the reply, as (name, arguments, result).
     pub fn append_turn(

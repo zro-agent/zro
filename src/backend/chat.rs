@@ -80,6 +80,20 @@ pub struct SessionSummary {
     pub hidden: bool,
 }
 
+/// Asked of the model to shrink a chat; its answer replaces the transcript.
+const COMPACT_PROMPT: &str = "Summarize our conversation so far so that you can continue it from the summary alone. \
+Keep the goal, decisions made, facts learned, files touched, commands run with their outcomes, and what is still to do. \
+Write only the summary.";
+/// A chat is compacted before a turn once it holds this share of the model's context.
+const COMPACT_AT_PERCENT: u64 = 80;
+
+/// How full a chat's context is, in tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ContextUsage {
+    pub used: u64,
+    pub window: u64,
+}
+
 pub struct ChatSession {
     pub id: String,
     pub title: String,
@@ -93,6 +107,8 @@ pub struct ChatSession {
     store: Arc<Store>,
     // Set by a cancel request; the running stream checks it between fragments.
     cancel: Arc<std::sync::atomic::AtomicBool>,
+    /// Tokens the provider counted after the last turn; 0 until one is reported.
+    context_tokens: u64,
 }
 
 impl ChatSession {
@@ -126,6 +142,7 @@ impl ChatSession {
             workspace,
             store,
             cancel,
+            context_tokens: 0,
         }
     }
 
@@ -176,6 +193,7 @@ impl ChatSession {
         if cancelled {
             return Ok(());
         }
+        self.context_tokens = self.agent.used_tokens();
         // Calls come before the answer: the page shows them as its header line.
         for call in calls {
             self.push(TOOL_ROLE, &format!("{} {}", call.name, call.args));
@@ -185,6 +203,47 @@ impl ChatSession {
         }
         self.push("assistant", reply);
         Ok(())
+    }
+
+    /// How full the context is: the provider's count from the last turn, else a rough guess
+    /// of four characters a token.
+    pub fn usage(&self) -> ContextUsage {
+        let guess = || self.messages.iter().filter(|m| m.role != RESULT_ROLE).map(|m| m.content.len() as u64).sum::<u64>() / 4;
+        ContextUsage {
+            used: if self.context_tokens > 0 { self.context_tokens } else { guess() },
+            window: self.provider.context_window(&self.model_name),
+        }
+    }
+
+    /// Replaces the transcript with a summary the model writes of it, so the chat goes on in
+    /// less context. Runs with no tools.
+    pub async fn compact(&mut self) -> Result<ContextUsage> {
+        if !self.messages.iter().any(|message| message.role == "user") {
+            bail!("there is nothing to compact");
+        }
+        self.cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+        let agent = MainAgent::with_extensions(
+            self.provider.model(&self.model_name),
+            &self.effective_settings(),
+            None,
+            self.cancel.clone(),
+            &Extensions::none(),
+        );
+        let (calls, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut deltas = agent.respond_stream(&self.history(COMPACT_PROMPT), calls).await?;
+        let mut summary = String::new();
+        while let Some(delta) = deltas.next().await {
+            summary.push_str(&delta.map_err(|error| anyhow!(error))?);
+        }
+        let summary = summary.trim();
+        if summary.is_empty() {
+            bail!("the model wrote no summary");
+        }
+        let rows = [("user", "Summarize the conversation so far."), ("assistant", summary)];
+        self.store.replace_messages(&self.id, &rows)?;
+        self.messages = rows.iter().map(|(role, content)| ChatMessage { id: Uuid::new_v4().to_string(), role: role.to_string(), content: content.to_string() }).collect();
+        self.context_tokens = 0;
+        Ok(self.usage())
     }
 
     fn push(&mut self, role: &str, content: &str) {
@@ -534,6 +593,7 @@ impl ChatManager {
                     let mut session = session.lock().await;
                     let cancelled = session.cancel.load(std::sync::atomic::Ordering::Relaxed);
                     let saved = session.finish_stream(&content, &reply, &calls, cancelled);
+                    turn.push("usage", json!(session.usage()));
                     match error.or_else(|| saved.err().map(|e| e.to_string())) {
                         Some(error) => turn.push("error", json!(error)),
                         None if !cancelled => finished = Some((reply, session.context())),
@@ -572,6 +632,14 @@ impl ChatManager {
             let provider = pick_provider(providers, provider_id, &session.provider.id)?;
             session.apply_settings(provider, settings, &extensions);
             session.select_model(model_name, &extensions);
+            let usage = session.usage();
+            if usage.used * 100 >= usage.window * COMPACT_AT_PERCENT {
+                match session.compact().await {
+                    Ok(usage) => turn.push("compacted", json!(usage)),
+                    // The turn still runs; the provider may take the longer history.
+                    Err(error) => tracing::warn!(%error, "could not compact the chat"),
+                }
+            }
             session.context()
         };
         // Plugins may rewrite the message for the model; history keeps what the user typed.
@@ -623,11 +691,21 @@ impl ChatManager {
 
     /// Every row, tool calls included (the page shows those as quiet notes), and whether
     /// a turn is still running whose rows are not here yet.
-    pub async fn get_messages(&self, session_id: &str) -> Result<(Vec<ChatMessage>, bool)> {
+    pub async fn get_messages(&self, session_id: &str) -> Result<(Vec<ChatMessage>, bool, ContextUsage)> {
         let session = self.session(session_id).await?;
         let turns = self.turns.lock().await;
-        let messages = session.lock().await.get_messages().to_vec();
-        Ok((messages, turns.contains_key(session_id)))
+        let session = session.lock().await;
+        Ok((session.get_messages().to_vec(), turns.contains_key(session_id), session.usage()))
+    }
+
+    /// Shrinks a chat to a summary. Refused while a turn is running in it.
+    pub async fn compact(&self, session_id: &str) -> Result<ContextUsage> {
+        let session = self.session(session_id).await?;
+        if self.turns.lock().await.contains_key(session_id) {
+            return Err(Busy.into());
+        }
+        let mut session = session.lock().await;
+        session.compact().await
     }
 
     /// The chats people see: hidden ones (made by plugins) are left out. For tests; the app
@@ -1043,7 +1121,7 @@ mod tests {
 
         // Done means saved and unlisted: the question is stored and the chat is free again.
         assert!(manager.turn(&id).await.is_none());
-        let (messages, running) = manager.get_messages(&id).await.unwrap();
+        let (messages, running, _) = manager.get_messages(&id).await.unwrap();
         assert!(!running);
         assert_eq!(messages[0].content, "hello");
         manager.start_turn(&id, "next", None, None, std::slice::from_ref(&provider), &settings).await.unwrap();
@@ -1145,6 +1223,84 @@ mod tests {
         let plain = reopened.create_session(&test_provider(), "m", &AgentSettings::default()).await.unwrap();
         let plain = reopened.session(&plain).await.unwrap();
         assert_eq!(plain.lock().await.effective_settings().instructions, AgentSettings::default().instructions);
+    }
+
+    /// A model server that always answers "SUMMARY", counting `prompt` prompt and 5 reply tokens.
+    async fn fake_model(prompt: u64) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", server.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = server.accept().await {
+                tokio::spawn(async move {
+                    let mut buffer = [0u8; 65536];
+                    let _ = socket.read(&mut buffer).await;
+                    let chunk = |delta: &str, finish: &str, usage: &str| {
+                        format!(r#"data: {{"id":"1","object":"chat.completion.chunk","created":0,"model":"m","choices":[{{"index":0,"delta":{delta},"finish_reason":{finish}}}]{usage}}}"#)
+                    };
+                    let body = format!(
+                        "{}\n\n{}\n\ndata: [DONE]\n\n",
+                        chunk(r#"{"role":"assistant","content":"SUMMARY"}"#, "null", ""),
+                        chunk("{}", r#""stop""#, &format!(r#","usage":{{"prompt_tokens":{prompt},"completion_tokens":5,"total_tokens":{}}}"#, prompt + 5)),
+                    );
+                    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+                    let _ = socket.write_all(format!("{head}{body}").as_bytes()).await;
+                });
+            }
+        });
+        url
+    }
+
+    /// A chat that has filled most of the model's context is compacted before its next turn.
+    #[tokio::test]
+    async fn a_nearly_full_chat_is_compacted_before_its_next_turn() {
+        use futures::StreamExt;
+        let (_dir, manager) = manager();
+        let manager = std::sync::Arc::new(manager);
+        let provider = ProviderConfig { base_url: fake_model(110_000).await, ..test_provider() };
+        let settings = AgentSettings::default();
+        let id = manager.create_session(&provider, "m", &settings).await.unwrap();
+        let run = |text: &'static str| {
+            let (manager, provider, settings, id) = (manager.clone(), provider.clone(), settings.clone(), id.clone());
+            async move {
+                manager.start_turn(&id, text, None, None, std::slice::from_ref(&provider), &settings).await.unwrap();
+                let turn = manager.turn(&id).await.unwrap();
+                turn.follow(0).map(|(kind, _)| kind).collect::<Vec<_>>().await
+            }
+        };
+        assert!(!run("one").await.contains(&"compacted"), "the first turn starts small");
+        assert!(run("two").await.contains(&"compacted"), "110k of 128k is past 80%");
+        let (messages, _, _) = manager.get_messages(&id).await.unwrap();
+        assert_eq!(messages[0].content, "Summarize the conversation so far.");
+        assert_eq!(messages.last().map(|m| m.role.as_str()), Some("assistant"));
+    }
+
+    /// A turn records the tokens the provider counted; compacting swaps the transcript for a summary.
+    #[tokio::test]
+    async fn a_chat_reports_its_context_and_compacts_to_a_summary() {
+        use futures::StreamExt;
+
+        let url = fake_model(10).await;
+
+        let (_dir, manager) = manager();
+        let manager = std::sync::Arc::new(manager);
+        let provider = ProviderConfig { base_url: url, ..test_provider() };
+        let settings = AgentSettings::default();
+        let id = manager.create_session(&provider, "m", &settings).await.unwrap();
+
+        manager.start_turn(&id, "hello", None, None, std::slice::from_ref(&provider), &settings).await.unwrap();
+        let turn = manager.turn(&id).await.unwrap();
+        let kinds: Vec<_> = turn.follow(0).map(|(kind, _)| kind).collect().await;
+        assert!(kinds.contains(&"usage") && !kinds.contains(&"error"), "{kinds:?}");
+        let (_, _, usage) = manager.get_messages(&id).await.unwrap();
+        assert_eq!(usage, super::ContextUsage { used: 15, window: 128_000 });
+
+        let usage = manager.compact(&id).await.unwrap();
+        let (messages, _, _) = manager.get_messages(&id).await.unwrap();
+        assert_eq!(messages.iter().map(|m| (m.role.as_str(), m.content.as_str())).collect::<Vec<_>>(), [("user", "Summarize the conversation so far."), ("assistant", "SUMMARY")]);
+        assert_eq!(manager.store.messages(&id).unwrap().len(), 2, "the summary is what is saved");
+        assert!(usage.used < 15);
+        assert!(manager.compact("no-such-chat").await.is_err());
     }
 
     /// Cancelling a running turn, or deleting its chat, tells subscribed plugins once.

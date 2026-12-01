@@ -250,6 +250,10 @@ impl Default for ProviderConfig {
     }
 }
 
+/// Context sizes providers advertised in their model lists, by (provider id, model); filled as the lists are read.
+static ADVERTISED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(String, String), u32>>> =
+    std::sync::LazyLock::new(Default::default);
+
 /// The process-wide HTTP client every provider sends through.
 pub fn shared_http() -> Result<DynHttpClient> {
     static SHARED: OnceLock<Option<DynHttpClient>> = OnceLock::new();
@@ -311,6 +315,18 @@ impl ProviderConfig {
         }
     }
 
+    /// How many tokens the model's context holds: what the provider's model list said, else
+    /// rig's catalog, else a guess.
+    pub fn context_window(&self, model: &str) -> u64 {
+        let advertised = ADVERTISED.lock().unwrap_or_else(|e| e.into_inner()).get(&(self.id.clone(), model.to_string())).copied();
+        if let Some(tokens) = advertised {
+            return tokens.into();
+        }
+        let id = self.kind().ok().and_then(|kind| ProviderId::catalog(kind.vendor));
+        let listed = id.and_then(|id| Catalog::builtin().get(id, model)?.spec.input_limit());
+        listed.map_or(128_000, u64::from)
+    }
+
     /// The model names the provider offers, or an error that says why it cannot list them.
     pub async fn list_models(&self) -> Result<Vec<String>> {
         let kind = self.kind()?;
@@ -325,6 +341,13 @@ impl ProviderConfig {
             RigConfig::Anthropic(config) => config.connect(http).list_models().await,
             RigConfig::Gemini(config) => config.connect(http).list_models().await,
         }?;
+        let mut advertised = ADVERTISED.lock().unwrap_or_else(|e| e.into_inner());
+        for model in &list.data {
+            if let Some(tokens) = model.context_length.filter(|&tokens| tokens > 0) {
+                advertised.insert((self.id.clone(), model.id.clone()), tokens);
+            }
+        }
+        drop(advertised);
         Ok(list.data.into_iter().map(|model| model.id).collect())
     }
 }

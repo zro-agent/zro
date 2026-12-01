@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -278,6 +278,8 @@ pub fn validate_agent_settings(settings: &AgentSettings) -> Result<()> {
 pub struct MainAgent {
     runtime: RigAgent,
     cancel: Arc<AtomicBool>,
+    /// Tokens the model's context held after the last run, as the provider counted them; 0 if it did not.
+    used: Arc<AtomicU64>,
 }
 
 impl MainAgent {
@@ -307,7 +309,12 @@ impl MainAgent {
             })
             .build();
 
-        Self { runtime, cancel }
+        Self { runtime, cancel, used: Arc::default() }
+    }
+
+    /// Tokens the context held after the last run (the last request's prompt plus its reply).
+    pub fn used_tokens(&self) -> u64 {
+        self.used.load(Ordering::Relaxed)
     }
 
     /// Runs the turn, text arriving as it is written; the calls the model makes land in `calls`.
@@ -328,6 +335,8 @@ impl MainAgent {
                 .history(history.iter().cloned())
                 .stream();
             let cancel = self.cancel.clone();
+            let used = self.used.clone();
+            used.store(0, Ordering::Relaxed);
             let items = stream! {
                 loop {
                     // Dropping the stream is the only way to stop a run mid-flight. Waiting on
@@ -354,6 +363,12 @@ impl MainAgent {
                                 args: String::new(),
                                 result: Some(result_text(&tool_result)),
                             }).ok();
+                        }
+                        Ok(MultiTurnStreamItem::FinalResponse(response)) => {
+                            // The last request carries the whole context; the run's total would count it once per call.
+                            if let Some(usage) = response.completion_calls.last().map(|call| &call.usage) {
+                                used.store(usage.input_tokens.unwrap_or(0) + usage.output_tokens.unwrap_or(0), Ordering::Relaxed);
+                            }
                         }
                         Ok(_) => continue,
                         Err(error) => {

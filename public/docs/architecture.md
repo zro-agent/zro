@@ -258,7 +258,7 @@ flowchart TD
 | `/api/sessions` | GET | `list_sessions` | store + live sessions; hidden chats left out unless `?all=1`, `?parent=<id>` lists only that chat's children (hidden or not); summaries carry `model`, `provider`, `parent`, `hidden` |
 | `/api/session` | POST | `create_session` | ChatManager; optional `model`, `provider` and per-chat `instructions` (1..20,000 chars, replaces the agent's for this chat), `tools` (`{"allow":[..]}` or `{"deny":[..]}`), `hidden` (bool), `parent` (existing session id); bad values are `400` |
 | `/api/sessions/:id` | PATCH · DELETE | rename, set this chat's folder / delete (works on hidden chats; deleting a parent deletes nothing else) | ChatManager |
-| `/api/messages` | GET | `get_messages` | `{messages, running}` |
+| `/api/messages` | GET | `get_messages` | `{messages, running, context: {used, window}}`; `used` is the provider's token count after the last turn (a 4-chars-a-token guess before one), `window` the model's context size |
 | `/api/chat` | POST | `chat_handler` | starts a turn (`provider`, `model` per request), `202` or `409` |
 | `/api/chat/stream` | GET | `chat_stream_handler` | follows the running turn, SSE; `204` if none |
 | `/api/chat/cancel` | POST | `chat_cancel_handler` | cancel flag; tells plugins `turn_cancelled` once |
@@ -277,6 +277,7 @@ flowchart TD
 | `/api/extensions` | GET | `get_extensions` | loaded plugins, their pages `{title, path, url}` + tool names |
 | `/ext/:plugin/*path` | GET | plugin pages | read-only files from the plugin's `web/` folder, `no-cache`, same guard |
 | `/api/extensions` | POST | `reload_extensions` | reload plugins, rebuild idle agents |
+| `/api/sessions/:id/compact` | POST | `compact_session` | replaces the chat's history with a summary the model writes; `200 {used, window}`, `400` while a turn runs. A chat also does this itself before a turn once it holds 80% of the window; the turn stream then carries `compacted`, and `usage` after each turn |
 | `/api/sessions/:id/tools/:name` | POST | `run_tool` | runs one tool in a chat outside a turn (a plugin's script); the chat's tool list and the hooks apply; `200 {result}` or `400` with the reason |
 | `/api/ext/:plugin/rpc` | POST | `plugin_rpc` | a plugin page's request, sent to that plugin as an `rpc` message; `200` with its `result`, `400` with its `error`; same guard |
 | `/api/models` | GET · POST | models of a saved provider (`?provider=`) / of unsaved form values | provider |

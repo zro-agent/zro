@@ -15,6 +15,8 @@ const zroApi = (() => {
   const api = {
     sessions: () => request("/api/sessions"),
     messages: (id) => request(`/api/messages?session_id=${encodeURIComponent(id)}`),
+    // Replaces the chat's history with a model-written summary; returns {used, window} in tokens.
+    compact: (id) => request(`/api/sessions/${id}/compact`, { method: "POST" }),
     newSession: () => request("/api/session", { method: "POST", body: "{}" }),
     rename: (id, title) =>
       request(`/api/sessions/${id}`, { method: "PATCH", body: JSON.stringify({ title }) }),

@@ -5,7 +5,7 @@ use crate::backend::provider::{self, Auth};
 use crate::backend::workspace::Workspace;
 use crate::backend::{
     agent::{AgentSettings, ToolFilter, validate_agent_settings},
-    chat::{SessionFilter, SessionOptions},
+    chat::{ContextUsage, SessionFilter, SessionOptions},
     extensions::{TOOL_SEARCH, TOOL_SEARCH_ABOUT, USE_TOOL, USE_TOOL_ABOUT},
     store::ChatMessage,
     turn::Busy,
@@ -445,6 +445,7 @@ pub(super) struct MessagesResponse {
     messages: Vec<ChatMessage>,
     /// A turn is still being written; follow it to see the rest.
     running: bool,
+    context: ContextUsage,
 }
 
 pub(super) async fn get_messages(
@@ -454,12 +455,20 @@ pub(super) async fn get_messages(
     let session_id = query
         .session_id
         .ok_or((StatusCode::BAD_REQUEST, "session_id required".to_string()))?;
-    let (messages, running) = state
+    let (messages, running, context) = state
         .chat_manager
         .get_messages(&session_id)
         .await
         .map_err(not_found)?;
-    Ok(Json(MessagesResponse { messages, running }))
+    Ok(Json(MessagesResponse { messages, running, context }))
+}
+
+/// Replaces the chat's transcript with a summary the model writes.
+pub(super) async fn compact_session(
+    State(state): State<AppState>,
+    UrlPath(session_id): UrlPath<String>,
+) -> Result<Json<ContextUsage>, (StatusCode, String)> {
+    state.chat_manager.compact(&session_id).await.map(Json).map_err(bad_request)
 }
 
 #[derive(Deserialize)]

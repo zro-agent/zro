@@ -328,9 +328,10 @@ const zroChat = (() => {
       const token = ++run;
       picked = null;
       remember(id);
-      const { messages, running } = await api.messages(id);
+      const { messages, running, context } = await api.messages(id);
       if (token !== run) return;
       renderMessages(messages);
+      renderContext(context);
       setBusy(running);
       renderList();
       renderTitle();
@@ -346,6 +347,7 @@ const zroChat = (() => {
       remember(id);
       await loadSessions();
       renderMessages([]);
+      renderContext(null);
       composer.focus();
       return id;
     }
@@ -363,6 +365,19 @@ const zroChat = (() => {
     function setBusy(busy) {
       send.disabled = busy;
       stop.hidden = !busy;
+      $("compact").disabled = busy;
+    }
+
+    // "12.3k / 200k": how much of the model's context the chat fills. Warns near the point it compacts itself.
+    function renderContext(usage) {
+      const label = $("context");
+      label.hidden = $("compact").hidden = !usage;
+      if (!usage) return;
+      const short = (n) => (n >= 1000 ? `${+(n / 1000).toFixed(1)}k` : `${n}`);
+      const percent = Math.round((usage.used / usage.window) * 100);
+      label.textContent = `${short(usage.used)} / ${short(usage.window)}`;
+      label.title = `${percent}% of the context is used; the chat compacts itself at 80%`;
+      label.classList.toggle("warn", percent >= 80);
     }
 
     // Shrink to nothing, measure the wrapped text, then cap it so the transcript keeps its room.
@@ -396,6 +411,8 @@ const zroChat = (() => {
           } else if (event.type === "tool_result") {
             const note = liveNotes.get(event.data.id);
             if (note) setToolResult(note, event.data.result);
+          } else if (event.type === "usage" || event.type === "compacted") {
+            renderContext(event.data);
           } else if (event.type === "delta") {
             text += event.data;
             reply.body.innerHTML = render(text);
@@ -451,6 +468,23 @@ const zroChat = (() => {
       await follow(target, ++run);
     }
 
+    async function compact() {
+      if (!sessionId || send.disabled) return;
+      const id = sessionId;
+      const button = $("compact");
+      button.disabled = true;
+      button.textContent = "Compacting…";
+      try {
+        await api.compact(id);
+        await openSession(id);
+      } catch (error) {
+        window.alert(error.message);
+      } finally {
+        button.textContent = "Compact";
+        button.disabled = send.disabled;
+      }
+    }
+
     async function cancel() {
       if (!send.disabled || !sessionId) return;
       await api.cancel(sessionId).catch(() => {});
@@ -460,6 +494,8 @@ const zroChat = (() => {
       void loadModels();
       void loadFolders();
       void loadPages();
+
+      $("compact").addEventListener("click", compact);
 
       chatList.addEventListener("click", async (event) => {
         const button = event.target.closest("button");

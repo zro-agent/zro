@@ -57,6 +57,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/workspaces/default", put(api::set_default_workspace))
         .route("/api/tools", get(api::get_tools))
         .route("/api/sessions/:id/tools/:name", post(api::run_tool))
+        .route("/api/sessions/:id/compact", post(api::compact_session))
         .route("/api/ext/:plugin/rpc", post(api::plugin_rpc))
         .route("/api/extensions", get(api::get_extensions).post(api::reload_extensions))
         .route("/api/agent/default", get(api::get_default_agent_settings))
