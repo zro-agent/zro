@@ -1,51 +1,99 @@
-# zrocore
+<div align="center">
 
-<img src="src/web/page/icons/zro.svg" width="96" alt="zro icon" />
+<img src="src/web/page/icons/zro.svg" width="112" alt="zro" />
 
-A small, self-hosted AI agent you chat with in the browser. It reads, writes and edits files and runs shell commands in a folder you choose. Everything else is a plugin.
+# zro
 
-**Bare minimum by design.** The core is four tools, one chat UI and one database file. Anything more is an extension you add, in any language, in about twenty lines.
+**An AI agent with nothing to spare.**<br/>
+Four tools, one chat, one database file. Everything else is a plugin.
 
-## Why
+<sub>self-hosted · one binary · any OpenAI-compatible model · data stays in `~/.zroagent/`</sub>
 
-- **One folder, per chat.** Pick a workspace for each chat. The agent can't leave it.
-- **Any OpenAI-compatible model.** Point it at OpenAI, a local server, or a router.
-- **Chats survive everything.** Refresh the page, open a second tab, drop the connection: the reply keeps running on the server and you rejoin it.
-- **Extend it without touching the core.** A plugin is a folder with one script that speaks JSON lines. Add tools, block dangerous commands, rewrite prompts, log what happened.
-- **Yours.** One binary, data in `~/.zroagent/`, nothing leaves your machine except calls to your model.
+</div>
 
-## Run it
+<br/>
+
+```text
+ you ──▶ browser chat ──▶ zro ──▶ your model
+                           │
+              ┌────────────┼────────────┐
+              ▼            ▼            ▼
+        read · write    bash        plugins
+        · edit        (120 s cap)   (any language)
+              └────────────┬────────────┘
+                           ▼
+                  one folder, per chat
+```
+
+## Try it
 
 ```bash
 cargo run --release
 ```
 
-Open `http://127.0.0.1:20099`, go to **Settings → Providers**, enter your endpoint, key and model, add a folder under **Workspace**, and start chatting. Choose **hide** in the terminal menu to keep it running in the background.
+Open <http://127.0.0.1:20099>, then:
 
-Set `PORT` to use a different port.
+1. **Settings → Providers**: endpoint, key, model.
+2. **Settings → Workspace**: add a folder.
+3. Chat. Set `PORT` to move off 20099, and pick **hide** in the terminal menu to keep it running in the background.
 
-## Extend it
+## What you get
 
-Drop a folder into `~/.zroagent/extensions/` (or `./.zroagent/extensions/` for one project), then **Settings → Plugins → Reload**.
+| | |
+|---|---|
+| **A fence, not a promise** | Each chat works in one folder and cannot leave it. Paths are canonicalised, so `..` and symlink escapes are refused. |
+| **Chats that outlive the tab** | The reply runs on the server. Refresh, open a second tab, drop the connection: you rejoin the same stream. |
+| **Your model, your rules** | OpenAI, Ollama, llama.cpp, Azure, a router, or a ChatGPT / Copilot sign-in. |
+| **Small on purpose** | The core is four tools. If you want more, you add it. |
 
+## Extend it in twenty lines
+
+A plugin is a folder with one script that speaks JSON lines. This one adds a tool:
+
+```python
+# ~/.zroagent/extensions/hello/plugin.py
+import json, sys
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg["type"] == "init":
+        reply = {"name": "hello", "tools": [{"name": "greet", "description": "Say hello to someone."}]}
+    else:
+        reply = {"result": f"Hello, {msg['args'].get('name', 'world')}!"}
+    print(json.dumps(reply), flush=True)
 ```
-my-plugin/
-  plugin.py        # or plugin.js, plugin.ts, or an executable named plugin
-```
 
-[**Building extensions**](public/docs/building-extensions.md) has complete, copy-paste examples: a tool, a guard, pages and more.
+**Settings → Plugins → Reload**, and the model can call `greet`.
 
-**Bundled: MCP.** `cargo build` (or `cargo run`) also compiles `modules/mcp`, an MCP client plugin crate whose program is embedded in zrocore and installed on start. It runs no servers until you add some, local commands or remote URLs with OAuth sign-in (sidebar entry **MCP**); their tools appear to the model as deferred tools. An MCP server is a program that runs with your permissions, so add only ones you trust.
+A plugin can also:
 
-**Bundled: Subagents.** `modules/subagent` is built and installed the same way. It gives the agent `subagent_start`, `subagent_result`, `subagent_cancel` and `subagent_list`: each subagent is a hidden child chat that works in parallel, with limits for depth and parallel runs and optional personas (sidebar entry **Subagents**). A subagent runs tools with your permissions, like the main agent.
+- **add tools**, or **replace** a built-in by giving a tool the same name
+- **guard** every call: block `bash`, rewrite arguments, redact results
+- **shape the prompt**: rewrite a message, or append to or replace the agent's instructions
+- **serve pages** in the sidebar, and **run tools** in a chat through the app's own API
 
-## Safety
+[**Building extensions**](public/docs/building-extensions.md) has copy-paste examples for each.
 
-The agent runs shell commands, so the server only answers requests from this machine (or your Tailscale name) and refuses other websites. It has no login of its own. Don't expose the port to a network you don't trust; `./tailscale.sh` shares it over your tailnet only.
+## Bundled
+
+Both build with `cargo build` and install themselves on start. They are ordinary plugins, so the core never links their code.
+
+- **MCP** (`modules/mcp`): connect MCP servers, local commands or remote URLs with OAuth sign-in. Their tools show up to the model as deferred tools, found on demand.
+- **Subagents** (`modules/subagent`): `subagent_start`, `subagent_result`, `subagent_cancel`, `subagent_list`. Each subagent is a hidden child chat that works in parallel, with depth and parallelism limits and optional personas.
+
+> An MCP server or a subagent runs with your permissions. Add only what you trust.
+
+## Safe to leave running
+
+The agent runs shell commands, so zro answers only requests from this machine (or your Tailscale name) and refuses other websites. It has no login of its own.
+
+> Don't expose the port to a network you don't trust. `./tailscale.sh` shares it over your tailnet only.
 
 ## Docs
 
-- [Building extensions](public/docs/building-extensions.md): write a plugin, step by step
-- [Extension protocol](public/docs/extensions.md): the exact contract
-- [Architecture](public/docs/architecture.md): how the pieces fit
-- [Core requirements](public/docs/core.md): what the core promises
+| | |
+|---|---|
+| [Architecture](public/docs/architecture.md) | how the pieces fit, with diagrams |
+| [Core requirements](public/docs/core.md) | what the core promises |
+| [Extension protocol](public/docs/extensions.md) | the exact plugin contract |
+| [Building extensions](public/docs/building-extensions.md) | write a plugin, step by step |
