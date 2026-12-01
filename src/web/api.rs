@@ -5,8 +5,9 @@ use crate::backend::provider::{self, Auth};
 use crate::backend::workspace::Workspace;
 use crate::backend::{
     agent::{AgentSettings, ToolFilter, validate_agent_settings},
-    chat::{ChatMessage, SessionFilter, SessionOptions},
+    chat::{SessionFilter, SessionOptions},
     extensions::{TOOL_SEARCH, TOOL_SEARCH_ABOUT, USE_TOOL, USE_TOOL_ABOUT},
+    store::ChatMessage,
     turn::Busy,
 };
 use axum::{
@@ -75,8 +76,12 @@ fn internal(error: anyhow::Error) -> (StatusCode, String) {
     (StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
 }
 
-fn bad_request(error: anyhow::Error) -> (StatusCode, String) {
+fn bad_request(error: impl std::fmt::Display) -> (StatusCode, String) {
     (StatusCode::BAD_REQUEST, error.to_string())
+}
+
+fn not_found(error: impl std::fmt::Display) -> (StatusCode, String) {
+    (StatusCode::NOT_FOUND, error.to_string())
 }
 
 #[derive(Deserialize)]
@@ -106,7 +111,7 @@ pub(super) async fn list_workspace(
         query.path.trim().to_string()
     };
     let path = if requested == "~" {
-        std::env::var("HOME").map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?
+        std::env::var("HOME").map_err(bad_request)?
     } else {
         requested
     };
@@ -115,9 +120,9 @@ pub(super) async fn list_workspace(
     }
 
     let mut entries = Vec::new();
-    let listing = std::fs::read_dir(&path).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    let listing = std::fs::read_dir(&path).map_err(bad_request)?;
     for entry in listing {
-        let entry = entry.map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+        let entry = entry.map_err(bad_request)?;
         let name = entry.file_name().to_string_lossy().to_string();
         if name.starts_with('.') {
             continue;
@@ -208,7 +213,7 @@ pub(super) async fn update_agent_settings(
     State(state): State<AppState>,
     Json(req): Json<AgentSettings>,
 ) -> Result<Json<AgentSettings>, (StatusCode, String)> {
-    validate_agent_settings(&req).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    validate_agent_settings(&req).map_err(bad_request)?;
 
     let saved = {
         let mut config = state.config.write().await;
@@ -382,7 +387,7 @@ pub(super) async fn update_session(
     UrlPath(session_id): UrlPath<String>,
     Json(req): Json<UpdateSessionRequest>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    let not_found = |e: anyhow::Error| {
+    let by_cause = |e: anyhow::Error| {
         let missing = e.to_string().contains("Session not found");
         (
             if missing {
@@ -399,7 +404,7 @@ pub(super) async fn update_session(
             .chat_manager
             .rename_session(&session_id, title)
             .await
-            .map_err(not_found)?;
+            .map_err(by_cause)?;
     }
 
     if let Some(workspace) = &req.workspace {
@@ -411,7 +416,7 @@ pub(super) async fn update_session(
             .chat_manager
             .set_workspace(&session_id, folder.clone())
             .await
-            .map_err(not_found)?;
+            .map_err(by_cause)?;
         // A folder picked for a chat is remembered, so it can be picked again.
         if let Some(folder) = folder {
             let mut config = state.config.write().await;
@@ -431,7 +436,7 @@ pub(super) async fn delete_session(
         .chat_manager
         .delete_session(&session_id)
         .await
-        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+        .map_err(not_found)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -453,7 +458,7 @@ pub(super) async fn get_messages(
         .chat_manager
         .get_messages(&session_id)
         .await
-        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+        .map_err(not_found)?;
     Ok(Json(MessagesResponse { messages, running }))
 }
 

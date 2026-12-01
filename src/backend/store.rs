@@ -1,8 +1,21 @@
-use crate::backend::chat::ChatMessage;
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
+
+/// A recorded tool call sits in the transcript as its own row, so reloads keep it.
+pub const TOOL_ROLE: &str = "tool";
+/// What a tool call returned: the row right after the call's own row.
+pub const RESULT_ROLE: &str = "result";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatMessage {
+    pub id: String,
+    pub role: String,
+    pub content: String,
+}
 
 /// One row of `sessions`.
 #[derive(Default)]
@@ -117,14 +130,13 @@ impl Store {
         Ok(found)
     }
 
-    /// Messages the chat shows: everything except the recorded tool calls.
-    pub fn message_count(&self, session_id: &str) -> Result<usize> {
-        let count: i64 = self.lock().query_row(
-            "SELECT COUNT(*) FROM messages WHERE session_id = ?1 AND role != ?2",
-            params![session_id, crate::backend::chat::TOOL_ROLE],
-            |row| row.get(0),
-        )?;
-        Ok(count as usize)
+    /// Messages each chat shows (everything except the recorded tool calls and their results), by chat id.
+    pub fn message_counts(&self) -> Result<HashMap<String, usize>> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare("SELECT session_id, COUNT(*) FROM messages WHERE role NOT IN (?1, ?2) GROUP BY session_id")?;
+        let rows = statement.query_map(params![TOOL_ROLE, RESULT_ROLE], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as usize)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn session_exists(&self, id: &str) -> Result<bool> {
@@ -201,9 +213,9 @@ impl Store {
         )?;
         // Calls are stored before the answer: the page shows them as its header.
         for (name, args, result) in calls {
-            let mut rows = vec![(crate::backend::chat::TOOL_ROLE, format!("{name} {args}"))];
+            let mut rows = vec![(TOOL_ROLE, format!("{name} {args}"))];
             if !result.is_empty() {
-                rows.push((crate::backend::chat::RESULT_ROLE, result.clone()));
+                rows.push((RESULT_ROLE, result.clone()));
             }
             for (role, content) in rows {
                 transaction.execute(

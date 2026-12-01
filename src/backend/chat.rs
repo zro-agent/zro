@@ -1,7 +1,7 @@
 use crate::backend::agent::{AgentSettings, MainAgent, ToolCallRecord, ToolFilter};
 use crate::backend::extensions::{Extensions, SessionContext};
 use crate::backend::provider::ProviderConfig;
-use crate::backend::store::{Store, StoredSession};
+use crate::backend::store::{ChatMessage, RESULT_ROLE, Store, StoredSession, TOOL_ROLE};
 use crate::backend::turn::{Busy, Turn};
 use crate::backend::workspace::Workspace;
 use anyhow::{Result, anyhow, bail};
@@ -13,16 +13,11 @@ use rig_core::{
     },
     wasm_compat::WasmBoxedStream,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::{collections::HashMap, sync::Arc};
 use serde_json::json;
 use tokio::sync::{Mutex, RwLock, mpsc::UnboundedReceiver};
 use uuid::Uuid;
-
-/// A recorded tool call sits in the transcript as its own row, so reloads keep it.
-pub const TOOL_ROLE: &str = "tool";
-/// What a tool call returned: the row right after the call's own row.
-pub const RESULT_ROLE: &str = "result";
 
 /// Announces a call the model has made on the turn and keeps it for saving.
 fn announce(call: ToolCallRecord, calls: &mut Vec<ToolCallRecord>, turn: &Turn) {
@@ -36,13 +31,6 @@ fn announce(call: ToolCallRecord, calls: &mut Vec<ToolCallRecord>, turn: &Turn) 
         known.result = Some(result.clone());
         turn.push("tool_result", json!({"id": call.id, "result": result}));
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ChatMessage {
-    pub id: String,
-    pub role: String,
-    pub content: String,
 }
 
 /// What a chat can be given when it is made, beyond the global settings.
@@ -648,6 +636,7 @@ impl ChatManager {
     }
 
     pub async fn list_sessions_matching(&self, filter: &SessionFilter) -> Result<Vec<SessionSummary>> {
+        let counts = self.store.message_counts()?;
         let cached: HashMap<String, SessionSummary> = self
             .sessions
             .read()
@@ -662,11 +651,7 @@ impl ChatManager {
                             title: session.title.clone(),
                             model: session.model_name.clone(),
                             provider: session.provider.id.clone(),
-                            message_count: session
-                                .messages
-                                .iter()
-                                .filter(|message| message.role != TOOL_ROLE && message.role != RESULT_ROLE)
-                                .count(),
+                            message_count: counts.get(id).copied().unwrap_or(0),
                             workspace: session
                                 .workspace
                                 .as_ref()
@@ -684,11 +669,10 @@ impl ChatManager {
             .list_sessions()?
             .into_iter()
             .map(|stored| {
-                // Skip the message count query for sessions that are mid-turn.
                 cached.get(&stored.id).cloned().unwrap_or(SessionSummary {
                     model: stored.model,
                     provider: stored.provider,
-                    message_count: self.store.message_count(&stored.id).unwrap_or(0),
+                    message_count: counts.get(&stored.id).copied().unwrap_or(0),
                     id: stored.id,
                     title: stored.title,
                     workspace: stored.workspace,

@@ -276,7 +276,8 @@ fn rejected(error: &str) -> bool {
 async fn needs_sign_in(url: &str) -> bool {
     let probe = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
         "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "zro", "version": "0"}}});
-    let sent = reqwest::Client::new()
+    static HTTP: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(reqwest::Client::new);
+    let sent = HTTP
         .post(url)
         .header("Accept", "application/json, text/event-stream")
         .timeout(Duration::from_secs(10))
