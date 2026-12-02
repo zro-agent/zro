@@ -435,7 +435,28 @@ The second plugin lets the agent delegate work. Its program is `zro-subagent` (o
 - **Security.** A subagent runs tools in its folder with the same permissions as the main
   agent. Personas can narrow its tools; nothing widens them.
 
-## 9. Out of scope
+## 9. Bundled plugin: Memory
+
+Facts that last across chats. Its program is `zro-memory` (own crate in `modules/memory/`,
+built and embedded like the others), installed into `~/.zroagent/extensions/memory/`. It has
+no page; a `.bundled` file marks the folder as the app's to update.
+
+- **Store:** `<chat folder>/.zro/memory.jsonl` (a chat without a folder uses `memory.jsonl`
+  in the plugin's folder). One fact a line: `id`, `subject`, `text`, `created`,
+  `supersedes`. Lines are only appended; a new fact on a subject supersedes the old one.
+  It is plain text you can edit. Add `.zro/` to `.gitignore` unless you want it shared.
+- **Recall:** `before_turn` returns up to 5 facts sharing words with the message as
+  `context`. The tools `recall(query)` and `remember(subject, text)` do it on request.
+  Matching is by keyword, so a paraphrase can miss.
+- **Learning:** after a turn that finished, a hidden child chat with no tools reads the
+  exchange, returns up to 3 facts, and is deleted. Messages under three words are skipped.
+  Child chats (`parent` set) neither recall nor teach.
+- **`config.json`:** `{"capture": false}` stops learning; `model` and `provider` pick a
+  cheaper extractor (default: the chat's own). Capture costs one model call per turn.
+- **Trust:** what was said in a chat can end up in a later one. The extractor is told to
+  skip secrets, which is not a guarantee.
+
+## 10. Out of scope
 
 - HTTP routes of a plugin's own (pages are static files; they call the app's API).
 - Binary protocols, streaming partial tool output.

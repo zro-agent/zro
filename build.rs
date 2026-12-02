@@ -6,7 +6,11 @@
 use std::{env, path::PathBuf, process::Command};
 
 /// The bundled plugin crates: package name, and the env var that tells zrocore where the program is.
-const PLUGINS: [(&str, &str); 2] = [("zro-mcp", "ZRO_MCP_PROGRAM"), ("zro-subagent", "ZRO_SUBAGENT_PROGRAM")];
+const PLUGINS: [(&str, &str); 3] = [
+    ("zro-mcp", "ZRO_MCP_PROGRAM"),
+    ("zro-subagent", "ZRO_SUBAGENT_PROGRAM"),
+    ("zro-memory", "ZRO_MEMORY_PROGRAM"),
+];
 
 fn main() {
     println!("cargo:rerun-if-changed=modules");

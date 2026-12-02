@@ -76,10 +76,11 @@ A plugin can also:
 
 ## Bundled
 
-Both build with `cargo build` and install themselves on start. They are ordinary plugins, so the core never links their code.
+All three build with `cargo build` and install themselves on start. They are ordinary plugins, so the core never links their code.
 
 - **MCP** (`modules/mcp`): connect MCP servers, local commands or remote URLs with OAuth sign-in. Their tools show up to the model as deferred tools, found on demand.
 - **Subagents** (`modules/subagent`): `subagent_start`, `subagent_result`, `subagent_cancel`, `subagent_list`. Each subagent is a hidden child chat that works in parallel, with depth and parallelism limits and optional personas.
+- **Memory** (`modules/memory`): facts that last across chats, kept per folder in `.zro/memory.jsonl`. It adds the matching ones to each turn and learns new ones after it, which costs **one extra model call per turn**; `{"capture": false}` in `~/.zroagent/extensions/memory/config.json` turns learning off.
 
 > An MCP server or a subagent runs with your permissions. Add only what you trust.
 

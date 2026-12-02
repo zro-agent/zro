@@ -13,10 +13,14 @@ use std::path::Path;
 struct Bundled;
 
 /// Each bundled plugin: its folder under `modules/` and its program, compiled by `build.rs`.
-const PLUGINS: [(&str, &[u8]); 2] = [
+const PLUGINS: [(&str, &[u8]); 3] = [
     ("mcp", include_bytes!(env!("ZRO_MCP_PROGRAM"))),
     ("subagent", include_bytes!(env!("ZRO_SUBAGENT_PROGRAM"))),
+    ("memory", include_bytes!(env!("ZRO_MEMORY_PROGRAM"))),
 ];
+
+/// Left in each folder this installs, so a later version knows it may replace the program.
+const MARKER: &str = ".bundled";
 
 /// Puts the bundled plugins in `extensions`. Problems are logged and skipped, so a plugin
 /// that cannot be installed never stops the app.
@@ -32,9 +36,11 @@ fn install_one(extensions: &Path, folder: &str, program: &[u8]) -> std::io::Resu
     let dir = extensions.join(folder);
     let launcher = dir.join("plugin");
     // A folder someone made themselves is theirs: a script of their own, or a program of their
-    // own with no page of ours beside it. Ours (this or an older install) may be replaced.
+    // own with neither our marker nor a page of ours beside it. Ours may be replaced.
     let own_script = ["plugin.py", "plugin.ts", "plugin.js"].iter().any(|file| dir.join(file).exists());
-    let own_program = launcher.is_file() && !launcher.is_symlink() && !dir.join("web/index.html").is_file();
+    // The marker covers plugins with no page; older installs are known by theirs.
+    let ours = dir.join(MARKER).is_file() || dir.join("web/index.html").is_file();
+    let own_program = launcher.is_file() && !launcher.is_symlink() && !ours;
     if own_script || own_program {
         tracing::info!(plugin = folder, "A plugin of that name is already installed; the bundled one is skipped");
         return Ok(());
@@ -50,6 +56,8 @@ fn install_one(extensions: &Path, folder: &str, program: &[u8]) -> std::io::Resu
             std::fs::write(target, file.data)?;
         }
     }
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join(MARKER), "")?;
     write_program(&launcher, program)
 }
 
@@ -81,6 +89,14 @@ fn write_program(launcher: &Path, program: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::install_one;
+
+    #[test]
+    fn a_plugin_without_a_page_is_still_refreshed() {
+        let extensions = tempfile::tempdir().unwrap();
+        install_one(extensions.path(), "memory", b"v1").unwrap();
+        install_one(extensions.path(), "memory", b"v2").unwrap();
+        assert_eq!(std::fs::read(extensions.path().join("memory/plugin")).unwrap(), b"v2");
+    }
 
     #[test]
     fn a_bundled_plugin_is_installed_refreshed_and_never_overwrites_someone_elses() {

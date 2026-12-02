@@ -320,15 +320,15 @@ survive restarts, and apply on top of the global agent settings every turn; the 
 filters `tool_search` / `use_tool`. `extensions.md` §2.8.
 
 **Bundled plugin.** At startup `build_app` calls `backend/bundled.rs`, which installs the
-MCP client plugin and the Subagents plugin into `~/.zroagent/extensions/mcp/` and
-`~/.zroagent/extensions/subagent/` before plugins load: it refreshes each page and writes
-the program (`zro-mcp`, `zro-subagent`) as the `plugin` file (each its own crate under
+MCP client, Subagents and Memory plugins into `~/.zroagent/extensions/{mcp,subagent,memory}/`
+before plugins load: it refreshes each page and writes
+the program (`zro-mcp`, `zro-subagent`, `zro-memory`) as the `plugin` file (each its own crate under
 `modules/`; `build.rs`
 compiles them separately and zrocore embeds the programs and their `web/` folders, so the
 core never links their code). No MCP servers are configured by default; the user adds them.
 MCP therefore lives only in its plugin, outside the core process, and subagents are
 ordinary hidden chats driven through the app's own HTTP API. Details in `extensions.md` §7
-and §8.
+§8 and §9 (Memory).
 
 **Who may call the API.** The agent runs shell commands, so `web/guard.rs` rejects any
 request whose `Host` is not this machine (`localhost`, `127.0.0.1`, `[::1]`, or a
