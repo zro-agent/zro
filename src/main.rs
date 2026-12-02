@@ -79,7 +79,7 @@ fn init_tracing(daemon: bool) {
 }
 
 fn daemon_pid_path() -> PathBuf {
-    AppConfig::config_path().with_file_name("daemon.pid")
+    AppConfig::data_dir().join("daemon.pid")
 }
 
 fn server_is_reachable(addr: SocketAddr) -> bool {
@@ -287,8 +287,8 @@ async fn detach_server(
     let _ = shutdown_tx.send(());
     handle.await??;
 
-    let log_path = AppConfig::config_path().with_file_name("daemon.log");
-    std::fs::create_dir_all(log_path.parent().expect("config path has a parent"))?;
+    let log_path = AppConfig::data_dir().join("daemon.log");
+    std::fs::create_dir_all(log_path.parent().expect("the log is inside the data folder"))?;
 
     let exe = std::env::current_exe()?;
     let mut cmd = std::process::Command::new(exe);

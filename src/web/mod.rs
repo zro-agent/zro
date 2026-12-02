@@ -160,18 +160,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sessions_endpoint_lists_imported_sessions() {
+    async fn sessions_endpoint_lists_stored_sessions() {
         let dir = tempfile::tempdir().unwrap();
-        let sessions = dir.path().join("sessions");
-        std::fs::create_dir_all(&sessions).unwrap();
-        std::fs::write(
-            sessions.join("a.json"),
-            r#"{"id":"22c3f853-7c0b-4d6e-895b-6dd9a1dee5c5","title":"Old","model":"m",
-                "messages":[{"id":"m1","role":"user","content":"hello"}]}"#,
-        )
-        .unwrap();
-
         let store = std::sync::Arc::new(crate::backend::store::Store::open(dir.path()).unwrap());
+        store
+            .insert_session(&crate::backend::store::StoredSession {
+                id: "22c3f853-7c0b-4d6e-895b-6dd9a1dee5c5".into(),
+                title: "Old".into(),
+                model: "m".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store.replace_messages("22c3f853-7c0b-4d6e-895b-6dd9a1dee5c5", &[("user", "hello")]).unwrap();
         let app = create_router(AppState {
             chat_manager: std::sync::Arc::new(ChatManager::new(store.clone()).unwrap()),
             config: std::sync::Arc::new(tokio::sync::RwLock::new(

@@ -315,7 +315,7 @@ the trust of a module page. `modules.md` §2.7.
 
 **Per-chat overrides.** `POST /api/session` can give a chat its own instructions, tool
 allow/deny list, `hidden` flag and `parent`. They live in the `sessions` table (columns
-`instructions`, `tools`, `hidden`, `parent`, added once to older databases like `provider`),
+`instructions`, `tools`, `hidden`, `parent`),
 survive restarts, and apply on top of the global agent settings every turn; the tool list also
 filters `tool_search` / `use_tool`. `modules.md` §2.8.
 

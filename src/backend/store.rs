@@ -1,6 +1,6 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
@@ -10,7 +10,7 @@ pub const TOOL_ROLE: &str = "tool";
 /// What a tool call returned: the row right after the call's own row.
 pub const RESULT_ROLE: &str = "result";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ChatMessage {
     pub id: String,
     pub role: String,
@@ -53,19 +53,6 @@ fn session_from_row(row: &Row) -> rusqlite::Result<StoredSession> {
     })
 }
 
-/// Columns added after the first release: older databases get each one once.
-fn add_column(connection: &Connection, name: &str, definition: &str) -> Result<()> {
-    let present: bool = connection.query_row(
-        "SELECT COUNT(*) > 0 FROM pragma_table_info('sessions') WHERE name = ?1",
-        params![name],
-        |row| row.get(0),
-    )?;
-    if !present {
-        connection.execute(&format!("ALTER TABLE sessions ADD COLUMN {name} {definition}"), [])?;
-    }
-    Ok(())
-}
-
 pub struct Store {
     connection: Mutex<Connection>,
 }
@@ -82,6 +69,11 @@ impl Store {
                  title TEXT NOT NULL,
                  model TEXT NOT NULL,
                  workspace TEXT,
+                 provider TEXT NOT NULL DEFAULT '',
+                 instructions TEXT,
+                 tools TEXT,
+                 hidden INTEGER NOT NULL DEFAULT 0,
+                 parent TEXT,
                  created_at INTEGER NOT NULL DEFAULT (unixepoch())
              );
              CREATE TABLE IF NOT EXISTS messages (
@@ -97,16 +89,9 @@ impl Store {
                  value TEXT NOT NULL
              );",
         )?;
-        add_column(&connection, "provider", "TEXT NOT NULL DEFAULT ''")?;
-        add_column(&connection, "instructions", "TEXT")?;
-        add_column(&connection, "tools", "TEXT")?;
-        add_column(&connection, "hidden", "INTEGER NOT NULL DEFAULT 0")?;
-        add_column(&connection, "parent", "TEXT")?;
-        let store = Self {
+        Ok(Self {
             connection: Mutex::new(connection),
-        };
-        store.import_legacy_json(&dir.join("sessions"))?;
-        Ok(store)
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
@@ -269,104 +254,11 @@ impl Store {
         Ok(())
     }
 
-    /// Imports session files from the old JSON layout once, then renames the folder
-    /// so a later start does not import them again.
-    fn import_legacy_json(&self, dir: &Path) -> Result<()> {
-        if !dir.is_dir() {
-            return Ok(());
-        }
-        let mut imported = 0;
-        for entry in std::fs::read_dir(dir)?.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&path) else {
-                continue;
-            };
-            let Ok(stored) = serde_json::from_slice::<LegacySession>(&bytes) else {
-                continue;
-            };
-            if self.session_exists(&stored.id)? {
-                continue;
-            }
-            let session = StoredSession {
-                id: stored.id.clone(),
-                title: stored.title,
-                model: stored.model,
-                workspace: stored.workspace,
-                ..StoredSession::default()
-            };
-            self.insert_session(&session)?;
-            let connection = self.lock();
-            for message in stored.messages {
-                connection
-                    .execute(
-                        "INSERT OR IGNORE INTO messages (id, session_id, role, content)
-                         VALUES (?1, ?2, ?3, ?4)",
-                        params![message.id, stored.id, message.role, message.content],
-                    )
-                    .with_context(|| format!("importing {}", path.display()))?;
-            }
-            imported += 1;
-        }
-        if imported > 0 {
-            let done = dir.with_file_name(format!(
-                "{}.imported",
-                dir.file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("sessions")
-            ));
-            std::fs::rename(dir, &done)?;
-            tracing::info!(count = imported, "imported sessions into sqlite");
-        }
-        Ok(())
-    }
-}
-
-#[derive(serde::Deserialize)]
-struct LegacySession {
-    id: String,
-    title: String,
-    #[serde(default)]
-    model: String,
-    #[serde(default)]
-    workspace: Option<String>,
-    #[serde(default)]
-    messages: Vec<ChatMessage>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Store, StoredSession};
-
-    #[test]
-    fn json_sessions_are_imported_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let sessions = dir.path().join("sessions");
-        std::fs::create_dir_all(&sessions).unwrap();
-        std::fs::write(
-            sessions.join("a.json"),
-            r#"{"id":"a","title":"Old","model":"m","workspace":"/tmp",
-                "messages":[{"id":"m1","role":"user","content":"hello"},
-                            {"id":"m2","role":"assistant","content":"hi"}]}"#,
-        )
-        .unwrap();
-
-        let store = Store::open(dir.path()).unwrap();
-        let listed = store.list_sessions().unwrap();
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].title, "Old");
-        assert_eq!(listed[0].workspace.as_deref(), Some("/tmp"));
-        assert_eq!(store.messages("a").unwrap().len(), 2);
-        assert!(!sessions.exists());
-        assert!(dir.path().join("sessions.imported/a.json").exists());
-
-        // Reopening finds nothing left to import and keeps the data.
-        drop(store);
-        let store = Store::open(dir.path()).unwrap();
-        assert_eq!(store.list_sessions().unwrap().len(), 1);
-    }
 
     #[test]
     fn turns_are_appended_in_order_and_deleted_with_the_session() {
@@ -440,25 +332,5 @@ mod tests {
         assert!(loaded.hidden);
         assert_eq!(loaded.parent.as_deref(), Some("parent"));
         assert!(!store.get_session("parent").unwrap().unwrap().hidden);
-    }
-
-    /// A database from before these settings existed gains the columns and keeps its chats.
-    #[test]
-    fn an_older_database_gets_the_new_columns() {
-        let dir = tempfile::tempdir().unwrap();
-        let old = rusqlite::Connection::open(dir.path().join("data.db")).unwrap();
-        old.execute_batch(
-            "CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, model TEXT NOT NULL,
-                 workspace TEXT, created_at INTEGER NOT NULL DEFAULT (unixepoch()));
-             INSERT INTO sessions (id, title, model) VALUES ('old', 'Old chat', 'm');",
-        )
-        .unwrap();
-        drop(old);
-        let store = Store::open(dir.path()).unwrap();
-        let loaded = store.get_session("old").unwrap().unwrap();
-        assert_eq!((loaded.title.as_str(), loaded.provider.as_str(), loaded.hidden), ("Old chat", "", false));
-        assert!(loaded.instructions.is_none() && loaded.tools.is_none() && loaded.parent.is_none());
-        // Opening it again changes nothing.
-        Store::open(dir.path()).unwrap();
     }
 }
