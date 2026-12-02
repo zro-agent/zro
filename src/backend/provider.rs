@@ -108,6 +108,12 @@ pub const KINDS: &[Kind] = &[
         notes: "Any server that speaks the OpenAI Chat Completions API (vLLM, LM Studio, a proxy). The key may stay empty.",
         ..api(OPENAI_COMPATIBLE, "OpenAI-compatible server")
     },
+    Kind {
+        vendor: "openai",
+        base_url: BaseUrl::Required,
+        notes: "A server that speaks the OpenAI Responses API (/responses). The key may stay empty.",
+        ..api("openai-compatible-responses", "OpenAI-compatible server (Responses)")
+    },
     api("openai", "OpenAI"),
     api("anthropic", "Anthropic"),
     Kind { vendor: "gcp.gemini", ..api("gemini", "Google Gemini") },
@@ -425,6 +431,25 @@ mod tests {
             // The settings page reads a default address for every kind that has one.
             let view = kind.view();
             assert_eq!(view.base_url_default.is_empty(), kind.base_url == BaseUrl::Required, "{}", kind.id);
+        }
+    }
+
+    #[tokio::test]
+    async fn each_compatible_kind_calls_its_own_route() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (id, path) in [(OPENAI_COMPATIBLE, "/v1/chat/completions"), ("openai-compatible-responses", "/v1/responses")] {
+            let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let provider = ProviderConfig { kind: id.into(), base_url: format!("http://{}/v1", server.local_addr().unwrap()), ..ProviderConfig::default() };
+            let heard = tokio::spawn(async move {
+                let (mut socket, _) = server.accept().await.unwrap();
+                let mut buffer = [0u8; 4096];
+                let read = socket.read(&mut buffer).await.unwrap();
+                socket.write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await.unwrap();
+                String::from_utf8_lossy(&buffer[..read]).into_owned()
+            });
+            assert!(provider.model("m").call(CompletionRequest::new("hi")).await.is_err());
+            let request = heard.await.unwrap();
+            assert!(request.starts_with(&format!("POST {path} ")), "{id}: {request}");
         }
     }
 

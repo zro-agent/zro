@@ -1,17 +1,17 @@
-# Graph Report - zro  (2026-12-01)
+# Graph Report - zro  (2026-12-02)
 
 ## Corpus Check
-- 50 files · ~60,940 words
+- 50 files · ~61,054 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 8 file(s) not represented in the graph (top: .woff2 3, (none) 2, .ico 2)
 
 ## Summary
-- 1017 nodes · 2412 edges · 51 communities (30 shown, 21 thin omitted)
+- 1018 nodes · 2414 edges · 44 communities (28 shown, 16 thin omitted)
 - Extraction: 98% EXTRACTED · 2% INFERRED · 0% AMBIGUOUS · INFERRED: 43 edges (avg confidence: 0.82)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `92e158ae`
+- Built from commit: `d15a9d72`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -33,10 +33,7 @@
 - agent/mod.rs
 - Api
 - .new
-- turn.rs
 - oauth.rs
-- .on_dispatch
-- ExtensionHook
 - Architecture — how zrocore fits together
 - 5. Recipes
 - Core Requirements — the harness
@@ -44,7 +41,6 @@
 - 2. Protocol — JSONL over stdin/stdout
 - LoginStatus
 - Building an extension
-- .respond_stream
 - .send
 - 4. Messages
 - zro
@@ -60,10 +56,7 @@
 - zro-mcp
 - zro-subagent
 - zrocore
-- MainAgent
 - LoginState
-- a_tool_filter_allows_only_the_listed_or_denies_only_the_listed
-- result_text
 
 ## God Nodes (most connected - your core abstractions)
 1. `AppState` - 48 edges
@@ -80,14 +73,14 @@
 ## Surprising Connections (you probably didn't know these)
 - `get_provider_kinds()` --references--> `KindView`  [INFERRED]
   src/web/api.rs → src/backend/provider.rs
-- `account_models()` --calls--> `shared_http()`  [INFERRED]
-  src/backend/auth.rs → src/backend/provider.rs
 - `sign_out()` --calls--> `shared_http()`  [INFERRED]
   src/backend/auth.rs → src/backend/provider.rs
 - `AppState` --references--> `Store`  [INFERRED]
   src/web/mod.rs → src/backend/store.rs
 - `chats_keep_their_own_folder()` --calls--> `folder()`  [INFERRED]
   src/backend/chat.rs → src/backend/extensions.rs
+- `workspaces_are_listed_defaulted_removed_and_picked_per_chat()` --calls--> `folder()`  [INFERRED]
+  src/web/mod.rs → src/backend/extensions.rs
 
 ## Import Cycles
 - 1-file cycle: `src/backend/provider.rs -> src/backend/provider.rs`
@@ -95,30 +88,30 @@
 - 1-file cycle: `src/backend/chat.rs -> src/backend/chat.rs`
 - 1-file cycle: `src/backend/agent/mod.rs -> src/backend/agent/mod.rs`
 - 1-file cycle: `src/backend/store.rs -> src/backend/store.rs`
+- 1-file cycle: `src/backend/turn.rs -> src/backend/turn.rs`
 - 1-file cycle: `src/backend/workspace.rs -> src/backend/workspace.rs`
 - 1-file cycle: `src/backend/tools/mod.rs -> src/backend/tools/mod.rs`
-- 1-file cycle: `src/backend/turn.rs -> src/backend/turn.rs`
 - 1-file cycle: `src/backend/bundled.rs -> src/backend/bundled.rs`
 - 1-file cycle: `src/web/guard.rs -> src/web/guard.rs`
 - 2-file cycle: `src/backend/agent/mod.rs -> src/backend/extensions.rs -> src/backend/agent/mod.rs`
 
-## Communities (51 total, 21 thin omitted)
+## Communities (44 total, 16 thin omitted)
 
 ### Community 0 - "extensions.rs"
-Cohesion: 0.06
-Nodes (53): a_model_turn_uses_a_plugin_tool_and_the_hook_blocks_a_builtin(), a_plugin_answers_init_tool_and_event(), a_python_folder_starts_python3_on_its_own_file(), a_silent_plugin_times_out(), a_tool_list_can_hide_the_search_tools_and_deferred_tools(), an_empty_folder_explains_what_is_missing(), ask(), CALL_TIMEOUT (+45 more)
+Cohesion: 0.05
+Nodes (57): a_chats_tool_list_limits_what_the_model_is_offered(), ToolFilter, Allow, a_model_turn_uses_a_plugin_tool_and_the_hook_blocks_a_builtin(), a_plugin_answers_init_tool_and_event(), a_python_folder_starts_python3_on_its_own_file(), a_silent_plugin_times_out(), a_tool_list_can_hide_the_search_tools_and_deferred_tools() (+49 more)
 
 ### Community 1 - "chat.rs"
 Cohesion: 0.05
-Nodes (43): AgentSettings, run_tool(), ToolCallRecord, ToolFilter, Allow, tools(), a_chat_remembers_its_provider_and_model(), a_chat_reports_its_context_and_compacts_to_a_summary() (+35 more)
+Nodes (39): AgentSettings, ToolCallRecord, a_chat_remembers_its_provider_and_model(), a_chat_reports_its_context_and_compacts_to_a_summary(), a_chats_own_instructions_and_tools_survive_turns_and_restarts(), a_nearly_full_chat_is_compacted_before_its_next_turn(), a_new_chat_uses_the_shared_folder(), a_turn_runs_alone_is_followed_from_the_start_and_saved() (+31 more)
 
 ### Community 2 - "web/api.rs"
 Cohesion: 0.09
-Nodes (75): validate_agent_settings(), LoginStatus, PluginList, add_provider(), add_workspace(), bad_request(), chat_cancel_handler(), chat_handler() (+67 more)
+Nodes (74): validate_agent_settings(), LoginStatus, PluginList, add_provider(), add_workspace(), bad_request(), chat_cancel_handler(), chat_handler() (+66 more)
 
 ### Community 3 - "auth.rs"
-Cohesion: 0.14
-Nodes (9): is_signed_in(), Login, LOGINS, prompt(), PROMPT_WAIT, ShowCode, sign_out(), starting_again_cancels_the_sign_in_that_was_running() (+1 more)
+Cohesion: 0.15
+Nodes (6): is_signed_in(), Login, LOGINS, PROMPT_WAIT, sign_out(), store()
 
 ### Community 4 - "hub.rs"
 Cohesion: 0.05
@@ -133,8 +126,8 @@ Cohesion: 0.05
 Nodes (21): DEFAULT_HOST, port(), build_app(), daemon_pid_path(), DaemonPidFile, detach_server(), existing_daemon_pid(), init_tracing() (+13 more)
 
 ### Community 7 - "tools/mod.rs"
-Cohesion: 0.12
-Nodes (22): bash(), BashArgs, cap_head(), cap_tail(), COMMAND_TIMEOUT, DEFAULT_READ_LINES, edit(), EditArgs (+14 more)
+Cohesion: 0.10
+Nodes (25): bash(), BashArgs, cap_head(), cap_tail(), COMMAND_TIMEOUT, DEFAULT_READ_LINES, edit(), EditArgs (+17 more)
 
 ### Community 8 - "AppConfig"
 Cohesion: 0.12
@@ -157,28 +150,24 @@ Cohesion: 0.07
 Nodes (46): handle(), main(), reply(), error_text(), error_text_reads_the_common_shapes(), finish_only_changes_a_running_run(), follow(), read_events() (+38 more)
 
 ### Community 13 - "workspace.rs"
-Cohesion: 0.13
-Nodes (4): PLUGINS, expand_home(), MAX_LISTED_FILES, SKIPPED_DIRS
+Cohesion: 0.15
+Nodes (3): PLUGINS, MAX_LISTED_FILES, SKIPPED_DIRS
 
 ### Community 14 - "agent/mod.rs"
-Cohesion: 0.09
-Nodes (6): a_chats_tool_list_limits_what_the_model_is_offered(), DEFAULT_MAIN_PREAMBLE, record(), RESULT_LIMIT, unwrap_use_tool(), USE_TOOL
+Cohesion: 0.05
+Nodes (22): a_tool_filter_allows_only_the_listed_or_denies_only_the_listed(), agent_settings_require_each_field(), cancelled(), DEFAULT_MAIN_PREAMBLE, ExtensionHook, HookDecision, Allow, Block (+14 more)
 
 ### Community 15 - "Api"
 Cohesion: 0.20
 Nodes (3): Api, enc(), TIMEOUT
 
 ### Community 16 - ".new"
-Cohesion: 0.25
-Nodes (5): account_models(), Authenticator, ChatGpt, Copilot, signed_in()
+Cohesion: 0.20
+Nodes (6): account_models(), Authenticator, ChatGpt, Copilot, signed_in(), shared_http()
 
 ### Community 18 - "oauth.rs"
 Cohesion: 0.25
 Nodes (3): failed(), FileStore, write_private()
-
-### Community 20 - "ExtensionHook"
-Cohesion: 0.29
-Nodes (6): ExtensionHook, HookDecision, Block, Modify, HookEvent, decide()
 
 ### Community 21 - "Architecture — how zrocore fits together"
 Cohesion: 0.20
@@ -201,8 +190,8 @@ Cohesion: 0.22
 Nodes (9): 2.1 `init`, 2.2 `event`, 2.3 `tool`, 2.4 Deferred tools, 2.5 Pages, 2.6 `rpc`, 2.7 Session context and the app's API, 2.8 Per-chat overrides (`POST /api/session`) (+1 more)
 
 ### Community 26 - "LoginStatus"
-Cohesion: 0.26
-Nodes (3): a_failed_flow_reports_why(), a_sign_in_is_pending_with_its_code_then_signed_in(), Logins
+Cohesion: 0.21
+Nodes (6): a_failed_flow_reports_why(), a_sign_in_is_pending_with_its_code_then_signed_in(), Logins, prompt(), ShowCode, starting_again_cancels_the_sign_in_that_was_running()
 
 ### Community 27 - "Building an extension"
 Cohesion: 0.29
@@ -220,29 +209,25 @@ Nodes (7): Bundled, Docs, Extend it in twenty lines, Safe to leave running, Try 
 Cohesion: 0.40
 Nodes (5): LoginState, Failed, Pending, SignedIn, SignedOut
 
-### Community 49 - "a_tool_filter_allows_only_the_listed_or_denies_only_the_listed"
-Cohesion: 0.67
-Nodes (3): a_tool_filter_allows_only_the_listed_or_denies_only_the_listed(), Allow, Deny
-
 ## Knowledge Gaps
 - **31 isolated node(s):** `OPENAI_COMPATIBLE`, `ApiKey`, `None`, `OAuth`, `Fixed` (+26 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 272 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **21 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **16 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `AppConfig` connect `AppConfig` to `chat.rs`, `web/api.rs`, `auth.rs`, `src/main.rs`, `web/mod.rs`?**
-  _High betweenness centrality (0.043) - this node is a cross-community bridge._
+  _High betweenness centrality (0.056) - this node is a cross-community bridge._
 - **What connects `OPENAI_COMPATIBLE`, `ApiKey`, `None` to the rest of the system?**
   _31 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `extensions.rs` be split into smaller, more focused modules?**
-  _Cohesion score 0.05518207282913165 - nodes in this community are weakly interconnected._
-- **Why does `Workspace` connect `chat.rs` to `web/api.rs`, `src/main.rs`, `tools/mod.rs`, `workspace.rs`, `agent/mod.rs`?**
-  _High betweenness centrality (0.040) - this node is a cross-community bridge._
+  _Cohesion score 0.05083986562150056 - nodes in this community are weakly interconnected._
+- **Why does `Extensions` connect `extensions.rs` to `chat.rs`, `agent/mod.rs`?**
+  _High betweenness centrality (0.042) - this node is a cross-community bridge._
 - **Should `chat.rs` be split into smaller, more focused modules?**
-  _Cohesion score 0.05309734513274336 - nodes in this community are weakly interconnected._
-- **Why does `Extensions` connect `chat.rs` to `extensions.rs`, `ExtensionHook`, `agent/mod.rs`?**
-  _High betweenness centrality (0.033) - this node is a cross-community bridge._
+  _Cohesion score 0.05176085176085176 - nodes in this community are weakly interconnected._
+- **Why does `Workspace` connect `tools/mod.rs` to `chat.rs`, `web/api.rs`, `src/main.rs`, `workspace.rs`, `agent/mod.rs`?**
+  _High betweenness centrality (0.040) - this node is a cross-community bridge._
 - **Should `web/api.rs` be split into smaller, more focused modules?**
-  _Cohesion score 0.08527131782945736 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.08673050615595075 - nodes in this community are weakly interconnected._

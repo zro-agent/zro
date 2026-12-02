@@ -290,8 +290,9 @@ const zroSettings = (() => {
     // Kinds in groups: OpenAI-compatible first, then by how they sign in.
     function kindOptions() {
       const list = kinds.length ? kinds : [DEFAULT_KIND];
-      const groups = [["OpenAI-compatible", list.filter((k) => k.id === DEFAULT_KIND.id)]];
-      for (const [auth, group] of Object.entries(KIND_GROUPS)) groups.push([group, list.filter((k) => k.id !== DEFAULT_KIND.id && k.auth === auth)]);
+      const compatible = (k) => k.id.startsWith(DEFAULT_KIND.id);
+      const groups = [["OpenAI-compatible", list.filter(compatible)]];
+      for (const [auth, group] of Object.entries(KIND_GROUPS)) groups.push([group, list.filter((k) => !compatible(k) && k.auth === auth)]);
       return groups.filter(([, items]) => items.length).map(([group, items]) => ({ group, options: items.map((k) => ({ value: k.id, label: k.label })) }));
     }
 

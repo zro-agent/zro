@@ -287,7 +287,8 @@ and says how it authenticates (`api_key`, `none` for local Ollama / llama.cpp, `
 whether its base URL is fixed, optional (the vendor's default) or required (Azure, a custom
 OpenAI-compatible server), and whether it can list models; `ProviderConfig::model()` and
 `list_models()` dispatch through it. `openai-compatible` (the default kind, so old configs
-load unchanged) speaks Chat Completions; the other kinds use the route rig-core picks. A
+load unchanged) speaks Chat Completions, and `openai-compatible-responses` speaks the
+Responses API to a server of your own; the other kinds use the route rig-core picks. A
 kind that cannot be built returns a model that fails each turn with the reason. The
 `chatgpt` and `copilot` kinds store no key: `backend/auth.rs` runs rig-core's device-code
 sign-in in a background task, keeps the tokens in `~/.zroagent/auth/<provider id>/` (files
