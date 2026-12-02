@@ -168,7 +168,7 @@ What each hook gets and what `block` / `modify` mean:
 |---|---|---|---|
 | `before_tool_call` | `{"tool":"bash","args":"{\"command\":\"ls\"}"}` | Tool does not run; `reason` goes back to the model | `{"args": {…}}`: new arguments as a **JSON object** |
 | `after_tool_result` | same, plus `"result":"…"` | Treated as `allow` | `{"result":"new text"}` |
-| `before_turn` | `{"message":"user text"}` | Turn ends; `reason` is shown in the chat; nothing is saved | `{"message":"new text"}`: what the model reads this turn only; history keeps the original |
+| `before_turn` | `{"message":"user text"}` | Turn ends; `reason` is shown in the chat; nothing is saved | `{"message":"new text"}`: what the model reads this turn only; history keeps the original. `{"context":"…"}`: sent to the model as its own labelled block before the message, this turn only; the message is untouched. Prefer it for adding information; both may be given |
 | `after_turn` | `{"message":"…","reply":"…"}` | (ignored) | (ignored). Reply `allow`. |
 | `turn_cancelled` | `{"session_id":"…"}` | (ignored) | (ignored). Reply `allow`. |
 

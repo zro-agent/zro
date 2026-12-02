@@ -111,6 +111,9 @@ Rules:
   `{"message": "..."}`. `block` ends the turn with the reason shown in the chat and
   nothing saved; `modify` with `{"message": "..."}` changes what the model reads for
   this turn only, while history keeps what the user typed.
+  `{"context": "..."}` adds information instead: core sends it as a separate block,
+  labelled with the plugin's name, just ahead of the message. It is not saved, and
+  other plugins' `before_turn` hooks never see it.
 - `after_turn` is a notification once a turn finished cleanly and was saved, with
   `{"message": "...", "reply": "..."}`. The reply is read and ignored; answer `allow`.
   It runs after the reply has reached the page, so a slow plugin never delays it.

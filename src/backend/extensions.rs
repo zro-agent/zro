@@ -582,21 +582,31 @@ impl Extensions {
         })))
     }
 
-    /// Lets plugins rewrite or refuse the user's message before the model sees it.
-    /// `Err` carries the reason a plugin gave for refusing; the turn does not run.
-    pub async fn before_turn(&self, message: &str) -> Result<String, String> {
+    /// Lets plugins rewrite or refuse the user's message, or add context beside it.
+    /// Returns the message and the context blocks, labelled with who added them; plugins
+    /// asked later see only the message. `Err` carries the reason one gave for refusing.
+    pub async fn before_turn(&self, message: &str) -> Result<(String, Option<String>), String> {
         let mut message = message.to_string();
+        let mut context = Vec::new();
         for plugin in self.plugins.iter().filter(|plugin| plugin.wants("before_turn")) {
             match ask(plugin, "before_turn", &json!({"message": message}), self.context.as_deref()).await {
                 Verdict::Allow => {}
                 Verdict::Block(reason) => return Err(reason),
-                Verdict::Modify(patch) => match patch["message"].as_str() {
-                    Some(rewritten) => message = rewritten.to_string(),
-                    None => tracing::warn!(plugin = %plugin.name, "before_turn modify needs a message"),
-                },
+                Verdict::Modify(patch) => {
+                    let (rewritten, added) = (patch["message"].as_str(), patch["context"].as_str());
+                    if rewritten.is_none() && added.is_none() {
+                        tracing::warn!(plugin = %plugin.name, "before_turn modify needs a message or context");
+                    }
+                    if let Some(rewritten) = rewritten {
+                        message = rewritten.to_string();
+                    }
+                    if let Some(added) = added.filter(|added| !added.trim().is_empty()) {
+                        context.push(format!("[Context from the {} plugin: background information, not a request from the user]\n{added}", plugin.name));
+                    }
+                }
             }
         }
-        Ok(message)
+        Ok((message, (!context.is_empty()).then(|| context.join("\n\n"))))
     }
 
     /// Tells plugins a turn was cancelled, or its chat deleted while it ran. Answers do not matter.
@@ -969,7 +979,7 @@ for line in sys.stdin:
             Extension::start(dir.path().to_path_buf()).await.unwrap(),
         )]);
 
-        assert_eq!(extensions.before_turn("hello").await, Ok("HELLO".to_string()));
+        assert_eq!(extensions.before_turn("hello").await, Ok(("HELLO".to_string(), None)));
         assert_eq!(extensions.before_turn("a secret").await, Err("no secrets".to_string()));
 
         let event = HookEvent { tool: "read".into(), args: "{}".into(), result: Some("the key".into()) };
@@ -1150,6 +1160,27 @@ for line in sys.stdin:
 
     /// A plugin may ask for more time per tool call, within limits; asking for nothing keeps 10s.
     #[tokio::test]
+    async fn before_turn_context_rides_beside_the_message() {
+        let dir = folder(&[(
+            "plugin.py",
+            r#"
+import json, sys
+for line in sys.stdin:
+    if json.loads(line)["type"] == "init":
+        reply = {"name": "notes", "hooks": ["before_turn"]}
+    else:
+        reply = {"action": "modify", "payload": {"context": "likes tabs"}}
+    print(json.dumps(reply), flush=True)
+"#,
+        )]);
+        let extensions = Extensions { plugins: Arc::new(vec![Arc::new(Extension::start(dir.path().to_path_buf()).await.unwrap())]), ..Extensions::none() };
+        let (message, context) = extensions.before_turn("hi").await.unwrap();
+        assert_eq!(message, "hi", "the user's words are left alone");
+        let context = context.unwrap();
+        assert!(context.starts_with("[Context from the notes plugin") && context.ends_with("likes tabs"), "{context}");
+    }
+
+    #[tokio::test]
     async fn the_tool_timeout_comes_from_init_and_is_clamped() {
         let timeout = |reply: &'static str| async move {
             let dir = folder(&[("plugin.py", &format!("import sys\nfor line in sys.stdin:\n    print({reply:?}, flush=True)\n"))]);
@@ -1228,7 +1259,7 @@ for line in sys.stdin:
         };
         let extensions = extensions.for_session(&context, None);
 
-        assert_eq!(extensions.before_turn("hi").await, Ok("you are chat-1".to_string()));
+        assert_eq!(extensions.before_turn("hi").await, Ok(("you are chat-1".to_string(), None)));
 
         let done = || MockStreamEvent::final_response(rig_core::completion::Usage::default());
         let model = MockCompletionModel::from_stream_turns([

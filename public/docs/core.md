@@ -83,7 +83,7 @@ Exactly four, all bound to the chat's workspace folder (each chat has its own):
 | `read` | Read a file, or one window of it |
 | `write` | Write a whole file |
 | `edit` | Replace one exact snippet |
-| `bash` | Run one shell command inside the workspace |
+| `bash` | Run one shell command inside the workspace: bash (else `sh`) on Linux and macOS, PowerShell on Windows |
 
 Each tool declares the arguments it takes (`ToolSpec`), and the model is told
 about them before it picks one. A tool's answer is text; the model gets it in

@@ -157,6 +157,7 @@ impl ChatSession {
     pub async fn send_message_stream(
         &mut self,
         content: &str,
+        context: Option<&str>,
         model_name: Option<&str>,
         extensions: &Extensions,
     ) -> Result<(
@@ -167,9 +168,14 @@ impl ChatSession {
         self.cancel
             .store(false, std::sync::atomic::Ordering::Relaxed);
         let (calls, made) = tokio::sync::mpsc::unbounded_channel();
+        let mut history = self.history(content);
+        // Plugins' context goes just ahead of the question, for this turn only: it is not saved.
+        if let Some(context) = context {
+            history.insert(history.len() - 1, Message::from(UserContent::text(context.to_string())));
+        }
         let deltas = self
             .agent
-            .respond_stream(&self.history(content), calls)
+            .respond_stream(&history, calls)
             .await?;
         Ok((deltas, made))
     }
@@ -643,7 +649,7 @@ impl ChatManager {
             session.context()
         };
         // Plugins may rewrite the message for the model; history keeps what the user typed.
-        let prompt = extensions
+        let (prompt, added) = extensions
             .for_session(&context, None)
             .before_turn(content)
             .await
@@ -651,7 +657,7 @@ impl ChatManager {
         let (mut deltas, mut made) = session
             .lock()
             .await
-            .send_message_stream(&prompt, model_name, &extensions)
+            .send_message_stream(&prompt, added.as_deref(), model_name, &extensions)
             .await?;
         let (mut reply, mut calls, mut error) = (String::new(), Vec::new(), None);
         loop {

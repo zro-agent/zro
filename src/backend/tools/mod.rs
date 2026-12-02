@@ -202,9 +202,15 @@ struct BashArgs {
 }
 
 fn bash(workspace: Workspace) -> DynamicTool {
+    // The name stays `bash` everywhere, so hooks and tool lists work on every OS.
+    let description = if cfg!(windows) {
+        "Run a PowerShell command in the workspace (this machine is Windows, so write PowerShell, not bash) and return its output and exit status. Use it to list files, search, build or run tests. Output is truncated to the last 2000 lines."
+    } else {
+        "Run a bash command in the workspace and return its output and exit status. Use it to list files, search with rg, build or run tests. Output is truncated to the last 2000 lines."
+    };
     tool(
         "bash",
-        "Run a bash command in the workspace and return its output and exit status. Use it to list files, search with rg, build or run tests. Output is truncated to the last 2000 lines.",
+        description,
         json!({
             "type": "object",
             "properties": {
@@ -222,11 +228,11 @@ fn bash(workspace: Workspace) -> DynamicTool {
                     .timeout_ms
                     .map(Duration::from_millis)
                     .unwrap_or(COMMAND_TIMEOUT);
-                // -c keeps aliases and startup files out, as pi does for its shell tool.
-                let run = tokio::process::Command::new(shell())
-                    .arg("-c")
-                    .arg(&args.command)
-                    .current_dir(workspace.root())
+                let (program, flags) = shell();
+                let run = tokio::process::Command::new(program)
+                    .args(flags)
+                    .arg(script(&args.command, cfg!(windows)))
+                    .current_dir(plain_path(workspace.root()))
                     .kill_on_drop(true)
                     .output();
                 let output = match tokio::time::timeout(timeout, run).await {
@@ -261,13 +267,37 @@ fn bash(workspace: Workspace) -> DynamicTool {
     )
 }
 
-pub(crate) fn shell() -> &'static str {
-    for candidate in ["/bin/bash", "/usr/bin/bash"] {
-        if std::path::Path::new(candidate).exists() {
-            return candidate;
-        }
+/// The program that runs one command line on this OS, and the flags before the command.
+/// Neither choice reads aliases or startup files.
+fn shell() -> (&'static str, &'static [&'static str]) {
+    if cfg!(windows) {
+        // PowerShell 7 when installed, else the one every Windows ships with.
+        let modern = std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("pwsh.exe").is_file()));
+        let program = if modern { "pwsh.exe" } else { "powershell.exe" };
+        return (program, &["-NoProfile", "-NonInteractive", "-Command"]);
     }
-    "/bin/sh"
+    let bash = ["/bin/bash", "/usr/bin/bash"].into_iter().find(|path| std::path::Path::new(path).exists());
+    (bash.unwrap_or("/bin/sh"), &["-c"])
+}
+
+/// What the shell is handed. PowerShell alone exits 0 or 1 and writes the console's code
+/// page, so it is told to write UTF-8 and to pass on a failed program's exit status.
+fn script(command: &str, windows: bool) -> String {
+    if !windows {
+        return command.to_string();
+    }
+    format!(
+        "[Console]::OutputEncoding = [Text.Encoding]::UTF8\n{command}\nif (-not $?) {{ if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}; exit 1 }}"
+    )
+}
+
+/// Windows canonical paths start `\\?\`, which shells and many programs cannot work in.
+fn plain_path(path: &std::path::Path) -> std::path::PathBuf {
+    match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        // A network share (`\\?\UNC\...`) keeps its form.
+        Some(rest) if !rest.starts_with("UNC") => rest.into(),
+        _ => path.to_path_buf(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -300,7 +330,13 @@ fn edit(workspace: Workspace) -> DynamicTool {
                 let path = workspace.resolve(&args.path).map_err(failed)?;
                 let text = std::fs::read_to_string(&path)
                     .map_err(|e| failure(format!("cannot read {}: {e}", args.path)))?;
-                let count = text.matches(&args.old_text).count();
+                // `read` shows lines without their endings, so a snippet for a CRLF file arrives with bare LF.
+                let (mut old_text, mut new_text) = (args.old_text, args.new_text);
+                if text.contains("\r\n") && !text.contains(&old_text) {
+                    let crlf = |snippet: &str| snippet.replace("\r\n", "\n").replace('\n', "\r\n");
+                    (old_text, new_text) = (crlf(&old_text), crlf(&new_text));
+                }
+                let count = text.matches(&old_text).count();
                 match count {
                     0 => return Err(failure("old_text was not found in the file")),
                     1 => {}
@@ -310,7 +346,7 @@ fn edit(workspace: Workspace) -> DynamicTool {
                         )));
                     }
                 }
-                std::fs::write(&path, text.replacen(&args.old_text, &args.new_text, 1))
+                std::fs::write(&path, text.replacen(&old_text, &new_text, 1))
                     .map_err(|e| failure(format!("cannot write {}: {e}", args.path)))?;
                 Ok(ToolOutput::text(format!("Edited {}", args.path)))
             })
@@ -367,6 +403,27 @@ fn write(workspace: Workspace) -> DynamicTool {
 mod tests {
     use super::ToolSet;
     use crate::backend::workspace::Workspace;
+
+    #[tokio::test]
+    async fn edit_matches_a_windows_file_and_keeps_its_line_endings() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "one\r\ntwo\r\nthree\r\n").unwrap();
+        let workspace = Workspace::open(dir.path().to_str().unwrap()).unwrap();
+        let edit = rig_agent::tool::RegisteredTool::from_dynamic(super::edit(workspace));
+        let args = serde_json::json!({"path": "a.txt", "old_text": "one\ntwo", "new_text": "1\n2"}).to_string();
+        let result = edit.execute(args, &mut rig_core::tool::ToolContext::default()).await;
+        assert!(result.error().is_none(), "{:?}", result.error());
+        assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "1\r\n2\r\nthree\r\n");
+    }
+
+    #[test]
+    fn shell_input_and_paths_are_adjusted_only_for_windows() {
+        assert_eq!(super::script("ls", false), "ls");
+        assert!(super::script("ls", true).contains("\nls\nif (-not $?)"));
+        assert_eq!(super::plain_path(std::path::Path::new(r"\\?\C:\work")), std::path::PathBuf::from(r"C:\work"));
+        let share = std::path::Path::new(r"\\?\UNC\host\share");
+        assert_eq!(super::plain_path(share), share);
+    }
 
     #[test]
     fn four_tools_with_schemas() {
