@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -138,6 +138,8 @@ struct Process {
     _child: Child,
     stdin: ChildStdin,
     stdout: Lines<BufReader<ChildStdout>>,
+    /// Messages sent whose reply has not been read yet. More than one only after a timeout.
+    owed: usize,
 }
 
 impl Process {
@@ -147,10 +149,17 @@ impl Process {
         let io = async {
             self.stdin.write_all(line.as_bytes()).await?;
             self.stdin.flush().await?;
-            match self.stdout.next_line().await? {
-                Some(reply) => Ok(reply),
+            self.owed += 1;
+            loop {
                 // The plugin answered `init` and then died; do not respawn mid-turn.
-                None => bail!("plugin closed its output"),
+                let Some(reply) = self.stdout.next_line().await? else {
+                    bail!("plugin closed its output");
+                };
+                self.owed -= 1;
+                // Late answers to calls that timed out come first and are dropped.
+                if self.owed == 0 {
+                    return Ok(reply);
+                }
             }
         };
         tokio::time::timeout(limit, io)
@@ -169,7 +178,8 @@ pub struct Extension {
     instructions: Option<PluginInstructions>,
     /// How long a tool call or `rpc` may take.
     call_timeout: Duration,
-    process: Mutex<Option<Process>>,
+    /// Callers queue here: one message is in flight at a time.
+    process: Arc<tokio::sync::Mutex<Process>>,
 }
 
 impl Extension {
@@ -194,6 +204,7 @@ impl Extension {
             _child: child,
             stdin,
             stdout: BufReader::new(stdout).lines(),
+            owed: 0,
         };
 
         let reply = process.call(&json!({"type": "init"}), INIT_TIMEOUT).await?;
@@ -221,19 +232,24 @@ impl Extension {
             pages,
             instructions: init.instructions.filter(|instructions| !instructions.text.trim().is_empty()),
             call_timeout: init.timeout.map_or(CALL_TIMEOUT, |seconds| Duration::from_secs(seconds.clamp(1, MAX_TOOL_SECONDS))),
-            process: Mutex::new(Some(process)),
+            process: Arc::new(tokio::sync::Mutex::new(process)),
         })
     }
 
-    /// Runs one of this plugin's tools. Takes the process out of the lock so the
-    /// call never blocks the tokio worker while it waits on the child.
+    /// One message and its reply. Callers wait their turn, for as long as a tool call may
+    /// take. The exchange runs as its own task, so a caller that gives up (a cancelled turn)
+    /// leaves the reply to be read and the process usable.
+    async fn exchange(&self, message: Value, limit: Duration) -> Result<String> {
+        let mut process = tokio::time::timeout(self.call_timeout, self.process.clone().lock_owned())
+            .await
+            .map_err(|_| anyhow!("plugin is busy"))?;
+        tokio::spawn(async move { process.call(&message, limit).await }).await?
+    }
+
+    /// Runs one of this plugin's tools.
     async fn call_tool(&self, name: &str, args: Value, context: Option<&Value>) -> Result<String> {
-        let mut process = take(&self.process)?;
-        let reply = process
-            .call(&with_context(json!({"type": "tool", "name": name, "args": args}), context), self.call_timeout)
-            .await;
-        put(&self.process, process);
-        let reply = reply?;
+        let message = with_context(json!({"type": "tool", "name": name, "args": args}), context);
+        let reply = self.exchange(message, self.call_timeout).await?;
         let answer: ToolReply = serde_json::from_str(&reply)
             .with_context(|| format!("tool reply is not valid: {}", truncate(&reply)))?;
         match (answer.result, answer.error) {
@@ -245,10 +261,7 @@ impl Extension {
 
     /// Passes a request from the plugin's own web page to the plugin and returns its answer.
     async fn rpc(&self, payload: Value) -> Result<Value> {
-        let mut process = take(&self.process)?;
-        let reply = process.call(&json!({"type": "rpc", "payload": payload}), self.call_timeout).await;
-        put(&self.process, process);
-        let reply = reply?;
+        let reply = self.exchange(json!({"type": "rpc", "payload": payload}), self.call_timeout).await?;
         let answer: RpcReply = serde_json::from_str(&reply)
             .with_context(|| format!("rpc reply is not valid: {}", truncate(&reply)))?;
         match (answer.result, answer.error) {
@@ -264,12 +277,8 @@ impl Extension {
 
     /// Asks this plugin about one hook event.
     async fn event(&self, event: &str, payload: Value, context: Option<&Value>) -> Result<EventReply> {
-        let mut process = take(&self.process)?;
-        let reply = process
-            .call(&with_context(json!({"type": "event", "event": event, "payload": payload}), context), CALL_TIMEOUT)
-            .await;
-        put(&self.process, process);
-        let reply = reply?;
+        let message = with_context(json!({"type": "event", "event": event, "payload": payload}), context);
+        let reply = self.exchange(message, CALL_TIMEOUT).await?;
         serde_json::from_str(&reply)
             .with_context(|| format!("event reply is not valid: {}", truncate(&reply)))
     }
@@ -281,19 +290,6 @@ fn with_context(mut message: Value, context: Option<&Value>) -> Value {
         message["context"] = context.clone();
     }
     message
-}
-
-fn take(process: &Mutex<Option<Process>>) -> Result<Process> {
-    // A panic elsewhere must not leave the child unreachable.
-    process
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take()
-        .ok_or_else(|| anyhow!("plugin is busy"))
-}
-
-fn put(process: &Mutex<Option<Process>>, taken: Process) {
-    *process.lock().unwrap_or_else(|e| e.into_inner()) = Some(taken);
 }
 
 /// How a plugin folder is started, and the program name for messages.
@@ -613,6 +609,13 @@ impl Extensions {
     pub async fn turn_cancelled(&self, session_id: &str) {
         for plugin in self.plugins.iter().filter(|plugin| plugin.wants("turn_cancelled")) {
             ask(plugin, "turn_cancelled", &json!({"session_id": session_id}), self.context.as_deref()).await;
+        }
+    }
+
+    /// Tells plugins how a turn ended, however it ended. Their answers do not matter.
+    pub async fn turn_ended(&self, outcome: &Value) {
+        for plugin in self.plugins.iter().filter(|plugin| plugin.wants("turn_ended")) {
+            ask(plugin, "turn_ended", outcome, self.context.as_deref()).await;
         }
     }
 
@@ -1178,6 +1181,38 @@ for line in sys.stdin:
         assert_eq!(message, "hi", "the user's words are left alone");
         let context = context.unwrap();
         assert!(context.starts_with("[Context from the notes plugin") && context.ends_with("likes tabs"), "{context}");
+    }
+
+    /// Calls queue instead of failing, and neither a caller that gives up nor a call that
+    /// times out leaves the next one reading someone else's reply.
+    #[tokio::test]
+    async fn plugin_calls_queue_and_stay_in_step_after_one_is_abandoned() {
+        let dir = folder(&[(
+            "plugin.py",
+            r#"
+import json, sys, time
+for line in sys.stdin:
+    message = json.loads(line)
+    if message["type"] == "init":
+        reply = {"name": "slow", "timeout": 2, "tools": [{"name": "wait"}]}
+    else:
+        time.sleep(message["args"]["seconds"])
+        reply = {"result": message["args"]["tag"]}
+    print(json.dumps(reply), flush=True)
+"#,
+        )]);
+        let plugin = Arc::new(Extension::start(dir.path().to_path_buf()).await.unwrap());
+        let call = |seconds: f64, tag: &'static str| {
+            let plugin = plugin.clone();
+            async move { plugin.call_tool("wait", json!({"seconds": seconds, "tag": tag}), None).await.map_err(|e| e.to_string()) }
+        };
+        assert_eq!(tokio::join!(call(0.2, "a"), call(0.0, "b")), (Ok("a".into()), Ok("b".into())));
+        // Given up on by the caller, as a cancelled turn does.
+        assert!(tokio::time::timeout(Duration::from_millis(100), call(0.4, "abandoned")).await.is_err());
+        assert_eq!(call(0.0, "c").await, Ok("c".into()));
+        // Timed out: its late reply is skipped by the next call.
+        assert!(call(2.5, "late").await.unwrap_err().contains("did not answer"));
+        assert_eq!(call(0.0, "d").await, Ok("d".into()));
     }
 
     #[tokio::test]

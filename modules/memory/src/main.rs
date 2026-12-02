@@ -7,7 +7,7 @@
 mod capture;
 mod store;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -15,7 +15,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 const INJECTED: usize = 5;
 
 /// `config.json` in the plugin's folder.
-#[derive(Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct Config {
     /// Set to false to stop learning from turns (each costs one extra model call).
@@ -56,6 +56,10 @@ fn handle(api: &capture::Api, message: &Value) -> Value {
     let child = context["parent"].is_string();
     match message["type"].as_str() {
         Some("init") => init_reply(),
+        Some("rpc") => match rpc(&message["payload"]) {
+            Ok(result) => json!({"result": result}),
+            Err(error) => json!({"error": error}),
+        },
         Some("tool") => {
             let args = &message["args"];
             let text = |name: &str| args[name].as_str().unwrap_or_default();
@@ -88,6 +92,38 @@ fn handle(api: &capture::Api, message: &Value) -> Value {
     }
 }
 
+/// What the page asks: `list`, `save`, `forget` or `save_config`, for one folder ("" for
+/// chats without one). Every action answers with the list as it now is.
+fn rpc(payload: &Value) -> Result<Value, String> {
+    let text = |name: &str| payload[name].as_str().unwrap_or_default();
+    let folder = payload["workspace"].as_str().filter(|folder| !folder.is_empty());
+    if folder.is_some_and(|folder| !std::path::Path::new(folder).is_dir()) {
+        return Err("that folder does not exist".into());
+    }
+    let file = store::file(folder);
+    match text("action") {
+        "list" => {}
+        "save" => {
+            store::remember(&file, text("subject"), text("text"))?;
+        }
+        "forget" => store::forget(&file, text("id"))?,
+        "save_config" => {
+            let config: Config = serde_json::from_value(payload["config"].clone()).map_err(|e| format!("bad config: {e}"))?;
+            let written = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
+            std::fs::write("config.json", written).map_err(|e| format!("cannot save config.json: {e}"))?;
+        }
+        other => return Err(format!("unknown action `{other}`")),
+    }
+    let mut facts = store::current(&file);
+    facts.reverse();
+    let config = config();
+    Ok(json!({
+        "facts": facts,
+        "file": std::path::absolute(&file).unwrap_or(file).display().to_string(),
+        "config": {"capture": config.capture.unwrap_or(true), "model": config.model, "provider": config.provider},
+    }))
+}
+
 fn learn(api: &capture::Api, file: std::path::PathBuf, context: &Value, payload: &Value) {
     let config = config();
     let message = payload["message"].as_str().unwrap_or_default().to_string();
@@ -114,6 +150,7 @@ fn init_reply() -> Value {
     json!({
         "name": "memory",
         "hooks": ["before_turn", "after_turn"],
+        "pages": [{"title": "Memory", "path": "index.html"}],
         "instructions": {"text": "You have a memory that lasts across chats. Relevant facts arrive as context; use recall to look for more, and remember when the user states a lasting preference or decision."},
         "tools": [
             {

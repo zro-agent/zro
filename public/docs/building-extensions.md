@@ -67,7 +67,7 @@ Hard rules, each of which has broken real plugins:
 2. **Flush after every reply.** Python: `flush=True`. Node: `process.stdout.write(JSON.stringify(reply) + "\n")`. Buffered output looks like a hang.
 3. **Only JSON on stdout.** Anything else (debug prints, logs) goes to **stderr**, which lands in `~/.zroagent/daemon.log` and never reaches the model.
 4. **Answer in time** or the call fails. `init` gets 30 seconds. Events (hooks) get 10 seconds; a hook timeout counts as `allow`. Tool calls and `rpc` get 10 seconds unless you declare `"timeout": <seconds>` in your `init` reply (clamped to 1..300); a tool timeout is an error to the model, an `rpc` timeout is an HTTP 400 to the page.
-5. **Handle one message at a time.** Calls to one plugin are not concurrent; a concurrent call fails with `plugin is busy`.
+5. **Handle one message at a time.** Calls to one plugin are not concurrent; others queue, and fail with `plugin is busy` if they wait longer than your tool timeout.
 6. **Never crash on a message you don't understand.** Reply `{"action":"allow"}` for unknown message types and events. For `rpc` that reply means "this plugin does not support rpc".
 
 ## 4. Messages
@@ -107,7 +107,7 @@ You reply with your registration:
 - `"deferred": true` on a tool hides it from the model until it searches for it. See section 5.6.
 - `pages` is optional: `[{"title": "...", "path": "index.html"}]`, files under `web/`. See section 5.7.
 - `"timeout": <seconds>` is optional: how long a `tool` call or `rpc` may take. Default 10, clamped to 1..300. Declare it only if a call can really take longer.
-- `hooks` may contain: `before_tool_call`, `after_tool_result`, `before_turn`, `after_turn`, `turn_cancelled`. Unknown names are ignored. Only subscribe to what you handle.
+- `hooks` may contain: `before_tool_call`, `after_tool_result`, `before_turn`, `after_turn`, `turn_cancelled`, `turn_ended`. Unknown names are ignored. Only subscribe to what you handle.
 - `init` may take up to 30 seconds (you may start other programs there). If it is not answered in time or is malformed, the plugin is dropped and logged.
 
 ### 4.2 `tool`: when the model calls one of your tools
@@ -171,6 +171,7 @@ What each hook gets and what `block` / `modify` mean:
 | `before_turn` | `{"message":"user text"}` | Turn ends; `reason` is shown in the chat; nothing is saved | `{"message":"new text"}`: what the model reads this turn only; history keeps the original. `{"context":"…"}`: sent to the model as its own labelled block before the message, this turn only; the message is untouched. Prefer it for adding information; both may be given |
 | `after_turn` | `{"message":"…","reply":"…"}` | (ignored) | (ignored). Reply `allow`. |
 | `turn_cancelled` | `{"session_id":"…"}` | (ignored) | (ignored). Reply `allow`. |
+| `turn_ended` | `{"message":"…","reply":"…","status":"ok"\|"failed"\|"cancelled","error":null,"calls":[{"name","args","result"}]}`: every turn, however it ended | (ignored) | (ignored). Reply `allow`. |
 
 Gotchas:
 

@@ -72,7 +72,7 @@ Plugin → host:
   change it by reloading the plugin.
 - `pages` is optional: static pages served from the plugin's `web/` folder (see §2.5).
 - `hooks` lists the events the plugin wants: `before_tool_call`, `after_tool_result`,
-  `before_turn`, `after_turn`, `turn_cancelled`. Unknown names are ignored.
+  `before_turn`, `after_turn`, `turn_cancelled`, `turn_ended`. Unknown names are ignored.
 - `timeout` is optional: the seconds a `tool` call or an `rpc` may take for this
   plugin. Default `10`, clamped to `1..300`. It does not apply to `init` or events.
 - `init` itself gets `30` seconds, because a plugin may launch other programs while
@@ -117,6 +117,10 @@ Rules:
 - `after_turn` is a notification once a turn finished cleanly and was saved, with
   `{"message": "...", "reply": "..."}`. The reply is read and ignored; answer `allow`.
   It runs after the reply has reached the page, so a slow plugin never delays it.
+- `turn_ended` is a notification after every turn, however it went:
+  `{"message", "reply", "status": "ok"|"failed"|"cancelled", "error", "calls":
+  [{"name", "args", "result"}]}`. `result` is cut to 4,000 characters. Use it to learn
+  from failures, which `after_turn` never sees.
 - `turn_cancelled` is a notification, with `{"session_id": "..."}`, sent once when a running
   turn is cancelled (`POST /api/chat/cancel`) or when its chat is deleted while a turn runs.
   Repeated cancel requests while the turn winds down do not send it again. The reply is
@@ -165,8 +169,10 @@ Rules:
 - `error` becomes a tool error the model can read and retry.
 - Result text is capped by the same budget as built-in tools (`50 KB`, `2000` lines).
 - A call gets `10` seconds unless the plugin declared a `timeout` in `init` (§2.1).
-- At most one call is in flight per plugin at a time; a second concurrent call fails
-  with `plugin is busy` rather than queueing.
+- At most one call is in flight per plugin at a time. Others wait their turn, for as long
+  as the plugin's tool timeout, then fail with `plugin is busy`.
+- A caller that gives up (a cancelled turn) leaves the call to finish; a reply that comes
+  after its timeout is dropped. Neither costs the plugin its process.
 
 ### 2.4 Deferred tools
 
@@ -259,7 +265,7 @@ to:
   the chat that started this one (`POST /api/session`, §2.8), or `null`.
 - It is built per chat when that chat's agent is rebuilt (`Extensions::for_session`), so
   it is present on tool calls, on every hook event (`before_tool_call`, `after_tool_result`,
-  `before_turn`, `after_turn`, `turn_cancelled`) and on deferred tools run through `use_tool`.
+  `before_turn`, `after_turn`, `turn_cancelled`, `turn_ended`) and on deferred tools run through `use_tool`.
 - `init` and `rpc` messages have no `context`.
 - Every plugin process gets the environment variable `ZRO_API_URL`
   (`http://127.0.0.1:<port>`, the port from `PORT`, default `20099`). A plugin can call the
@@ -275,8 +281,9 @@ arguments as the JSON body runs one tool in that chat's folder and answers
 tools and deferred tools all work, the chat's own tool list applies, and `before_tool_call` /
 `after_tool_result` hooks see the call as if the model had made it. It works while the chat's
 turn is running, so a tool of yours can call other tools mid-turn. A plugin handles one call at
-a time (§2.3), so a tool must not call another tool of its own plugin: that fails with
-`plugin is busy`.
+a time (§2.3), so a tool must not call another tool of its own plugin: the inner call waits
+out the timeout and fails with `plugin is busy`. A hook of its own on that inner call waits the
+same way, then counts as `allow`.
 
 ### 2.8 Per-chat overrides (`POST /api/session`)
 
@@ -322,8 +329,8 @@ stateDiagram-v2
 - `kill_on_drop`, so quitting the host reaps every child.
 - A plugin that exits mid-session fails the current call with a tool error; it is
   not restarted until `/reload`.
-- One call at a time per process, enforced by an `Option<Process>` guard: a
-  concurrent call answers `plugin is busy` instead of interleaving lines.
+- One call at a time per process, behind an async lock: concurrent calls queue instead
+  of interleaving lines.
 
 ## 4. Rig integration (the only two touch points)
 
@@ -438,8 +445,12 @@ The second plugin lets the agent delegate work. Its program is `zro-subagent` (o
 ## 9. Bundled plugin: Memory
 
 Facts that last across chats. Its program is `zro-memory` (own crate in `modules/memory/`,
-built and embedded like the others), installed into `~/.zroagent/extensions/memory/`. It has
-no page; a `.bundled` file marks the folder as the app's to update.
+built and embedded like the others), installed into `~/.zroagent/extensions/memory/`. A
+`.bundled` file marks the folder as the app's to update.
+
+- **Page** (`/ext/memory/index.html`): per folder, list, filter, add, edit and forget facts,
+  and set `config.json`. It uses `rpc` (`list`, `save`, `forget`, `save_config`). Forgetting
+  appends an empty fact that supersedes the old one, so the text stays in the file.
 
 - **Store:** `<chat folder>/.zro/memory.jsonl` (a chat without a folder uses `memory.jsonl`
   in the plugin's folder). One fact a line: `id`, `subject`, `text`, `created`,

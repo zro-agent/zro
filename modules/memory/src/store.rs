@@ -45,7 +45,8 @@ pub fn current(file: &Path) -> Vec<Fact> {
     let text = std::fs::read_to_string(file).unwrap_or_default();
     let facts: Vec<Fact> = text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
     let replaced: HashSet<String> = facts.iter().filter_map(|fact| fact.supersedes.clone()).collect();
-    facts.into_iter().filter(|fact| !replaced.contains(&fact.id)).collect()
+    // An empty fact is a forgotten one: it replaces something and says nothing.
+    facts.into_iter().filter(|fact| !replaced.contains(&fact.id) && !fact.text.is_empty()).collect()
 }
 
 /// Saves a fact. The same subject replaces what was known about it; the same words again
@@ -63,23 +64,34 @@ pub fn remember(file: &Path, subject: &str, text: &str) -> Result<bool, String> 
     if known.as_ref().is_some_and(|fact| fact.text == text) {
         return Ok(false);
     }
+    append(file, subject, text, known.map(|fact| fact.id))?;
+    Ok(true)
+}
+
+/// Takes a fact out of force. Its lines stay in the file as history.
+pub fn forget(file: &Path, id: &str) -> Result<(), String> {
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let fact = current(file).into_iter().find(|fact| fact.id == id).ok_or("that fact is no longer there")?;
+    append(file, &fact.subject, "", Some(fact.id))
+}
+
+fn append(file: &Path, subject: &str, text: &str, supersedes: Option<String>) -> Result<(), String> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let fact = Fact {
         id: format!("{:x}", now.as_nanos()),
         subject: subject.into(),
         text: text.into(),
         created: now.as_secs(),
-        supersedes: known.map(|fact| fact.id),
+        supersedes,
     };
-    let append = || -> std::io::Result<()> {
+    let write = || -> std::io::Result<()> {
         if let Some(parent) = file.parent().filter(|parent| !parent.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
         let line = serde_json::to_string(&fact)?;
         writeln!(std::fs::OpenOptions::new().create(true).append(true).open(file)?, "{line}")
     };
-    append().map_err(|e| format!("cannot save to {}: {e}", file.display()))?;
-    Ok(true)
+    write().map_err(|e| format!("cannot save to {}: {e}", file.display()))
 }
 
 /// The words that carry meaning, lowercased, with a plural `s` dropped.
@@ -140,6 +152,18 @@ mod tests {
         assert_eq!(listed(&current(&file)), "- Database: uses Postgres");
         assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 2);
         assert!(remember(&file, " ", "x").is_err());
+    }
+
+    #[test]
+    fn a_forgotten_fact_is_gone_until_learned_again() {
+        let file = temporary("forget");
+        remember(&file, "editor", "uses helix").unwrap();
+        let id = current(&file)[0].id.clone();
+        forget(&file, &id).unwrap();
+        assert!(current(&file).is_empty());
+        assert!(forget(&file, &id).is_err());
+        assert!(remember(&file, "editor", "uses helix").unwrap());
+        assert_eq!(current(&file).len(), 1);
     }
 
     #[test]

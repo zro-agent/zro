@@ -592,29 +592,37 @@ impl ChatManager {
                 .await;
             // Save and unlist together.
             let mut turns = manager.turns.lock().await;
-            // The reply and chat context, when the turn ran clean to the end and was saved.
-            let mut finished = None;
-            match ran {
+            // How the turn ended, for plugins.
+            let (context, outcome) = match ran {
                 Ok((reply, calls, error)) => {
                     let mut session = session.lock().await;
                     let cancelled = session.cancel.load(std::sync::atomic::Ordering::Relaxed);
                     let saved = session.finish_stream(&content, &reply, &calls, cancelled);
                     turn.push("usage", json!(session.usage()));
-                    match error.or_else(|| saved.err().map(|e| e.to_string())) {
-                        Some(error) => turn.push("error", json!(error)),
-                        None if !cancelled => finished = Some((reply, session.context())),
-                        None => {}
+                    let error = error.or_else(|| saved.err().map(|e| e.to_string()));
+                    if let Some(error) = &error {
+                        turn.push("error", json!(error));
                     }
+                    let status = if cancelled { "cancelled" } else if error.is_some() { "failed" } else { "ok" };
+                    let calls: Vec<_> = calls.iter().map(|call| json!({"name": call.name, "args": call.args, "result": call.result})).collect();
+                    (session.context(), json!({"message": content, "reply": reply, "status": status, "error": error, "calls": calls}))
                 }
-                Err(error) => turn.push("error", json!(error.to_string())),
-            }
+                // The turn never reached the model: refused by a plugin, or it could not start.
+                Err(error) => {
+                    turn.push("error", json!(error.to_string()));
+                    let context = session.lock().await.context();
+                    (context, json!({"message": content, "reply": "", "status": "failed", "error": error.to_string(), "calls": []}))
+                }
+            };
             turns.remove(&id);
             drop(turns);
             turn.push("done", json!(null));
             // Plugins hear about it last, so a slow one never holds up the reply.
-            if let Some((reply, context)) = finished {
-                manager.extensions().await.for_session(&context, None).after_turn(&content, &reply).await;
+            let extensions = manager.extensions().await.for_session(&context, None);
+            if outcome["status"] == "ok" {
+                extensions.after_turn(&content, outcome["reply"].as_str().unwrap_or_default()).await;
             }
+            extensions.turn_ended(&outcome).await;
         });
         Ok(())
     }
@@ -1341,7 +1349,11 @@ import json, sys
 for line in sys.stdin:
     message = json.loads(line)
     if message["type"] == "init":
-        reply = {"name": "watcher", "hooks": ["turn_cancelled"]}
+        reply = {"name": "watcher", "hooks": ["turn_cancelled", "turn_ended"]}
+    elif message["event"] == "turn_ended":
+        with open("ended.log", "a") as log:
+            log.write(message["payload"]["status"] + "\n")
+        reply = {"action": "allow"}
     else:
         with open("cancelled.log", "a") as log:
             log.write(json.dumps({"event": message["event"], "payload": message["payload"], "context": message["context"]}) + "\n")
@@ -1382,6 +1394,8 @@ for line in sys.stdin:
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         let heard = log();
         assert_eq!(heard.len(), 1, "{heard:?}");
+        let ended = std::fs::read_to_string(plugin_dir.path().join("ended.log")).unwrap_or_default();
+        assert_eq!(ended, "cancelled\n", "a cancelled turn is reported as one");
         assert_eq!(heard[0]["event"], "turn_cancelled");
         assert_eq!(heard[0]["payload"]["session_id"], id.as_str());
         assert_eq!(heard[0]["context"]["session_id"], id.as_str());

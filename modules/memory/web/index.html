@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memory</title>
+<link rel="icon" href="/assets/icons/zro.svg" type="image/svg+xml">
+<link rel="icon" href="/assets/icons/favicon.ico" sizes="any">
+<link rel="stylesheet" href="/assets/styles/theme.css">
+<script src="/assets/lib/theme.js"></script>
+<style>
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; }
+body { font: 13px/1.6 var(--font-ui); color: var(--text); background: var(--bg); overflow-wrap: anywhere; }
+[hidden] { display: none !important; }
+button, input, textarea, select { font: inherit; color: inherit; }
+button { background: var(--bg-input); border: 1px solid var(--line); border-radius: 8px; padding: 5px 12px; cursor: pointer; }
+button:hover { border-color: var(--accent-line); }
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.primary { border-color: var(--signal); background: var(--signal); color: var(--signal-fg); }
+.danger:hover { border-color: var(--bad); color: var(--bad); }
+main { max-width: 760px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+h1 { font-size: 16px; margin: 0; }
+h2 { font-size: 14px; margin: 12px 0 0; }
+p { margin: 0; }
+.dim { color: var(--text-dim); }
+.small { font-size: 12px; }
+.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.name { font-weight: 700; margin-right: auto; }
+.notice { border: 1px solid var(--bad); color: var(--bad); border-radius: 6px; padding: 8px 12px; }
+.card { border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--bg-raised); display: flex; flex-direction: column; gap: 6px; }
+.fact { white-space: pre-wrap; }
+label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--text-dim); }
+label.check { flex-direction: row; align-items: center; gap: 8px; }
+input:not([type="checkbox"]), textarea, select { background: var(--bg-input); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; width: 100%; font-size: 14px; }
+input[readonly] { opacity: 0.6; }
+textarea { resize: vertical; min-height: 4em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Memory</h1>
+  <p class="dim">Facts kept across chats, one set per folder. The matching ones are added to a chat's turn.</p>
+  <div id="notice" class="notice" hidden role="alert"></div>
+
+  <label>Folder <select id="folder"></select></label>
+  <p id="file" class="dim small"></p>
+
+  <div class="row"><h2 class="name">Facts</h2><button id="add" type="button" class="primary">Add fact</button></div>
+  <form id="form" class="card" hidden autocomplete="off">
+    <label>Subject <input id="subject" required maxlength="100" placeholder="indentation"></label>
+    <label>Fact <textarea id="text" required maxlength="400"></textarea></label>
+    <div class="row"><button type="submit" class="primary">Save</button><button type="button" id="cancel">Cancel</button></div>
+  </form>
+  <input id="filter" type="search" placeholder="Filter facts" aria-label="Filter facts">
+  <div id="facts" style="display:flex;flex-direction:column;gap:12px"></div>
+  <p class="dim small">Forget stops a fact being used. Its text stays in the file as history; edit the file to erase it.</p>
+
+  <h2>Learning</h2>
+  <form id="settings" class="card" autocomplete="off">
+    <label class="check"><input id="capture" type="checkbox"> Learn from finished turns (one extra model call each)</label>
+    <label>Model for learning (empty: the chat's own) <input id="model" spellcheck="false"></label>
+    <label>Provider id (empty: the chat's own) <input id="provider" spellcheck="false"></label>
+    <div class="row"><button type="submit" class="primary">Save</button><span id="saved" class="small dim" role="status"></span></div>
+  </form>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let facts = [];
+
+async function request(url, options) {
+  const res = await fetch(url, options);
+  const text = await res.text();
+  if (!res.ok) throw new Error(text.trim() || "HTTP " + res.status);
+  return JSON.parse(text);
+}
+
+// Every action answers with the list as it now is. Returns whether it worked.
+async function rpc(action, more) {
+  try {
+    const result = await request("/api/ext/memory/rpc", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action, workspace: $("folder").value, ...more }),
+    });
+    $("notice").hidden = true;
+    facts = result.facts;
+    $("file").textContent = "Stored in " + result.file;
+    render();
+    return result;
+  } catch (error) {
+    $("notice").textContent = error.message;
+    $("notice").hidden = false;
+    return null;
+  }
+}
+
+// Facts can hold anything a chat said, so they only ever go in as text.
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function button(label, cls, onclick) {
+  const b = el("button", cls, label);
+  b.type = "button";
+  b.onclick = onclick;
+  return b;
+}
+
+function render() {
+  const wanted = $("filter").value.trim().toLowerCase();
+  const shown = facts.filter((f) => (f.subject + " " + f.text).toLowerCase().includes(wanted));
+  const cards = shown.map((fact) => {
+    const card = el("div", "card");
+    const head = el("div", "row");
+    head.append(
+      el("span", "name", fact.subject),
+      el("span", "dim small", new Date(fact.created * 1000).toLocaleDateString()),
+      button("Edit", "", () => openForm(fact)),
+      button("Forget", "danger", () => {
+        if (window.confirm('Forget "' + fact.subject + '"?')) rpc("forget", { id: fact.id });
+      }),
+    );
+    card.append(head, el("div", "fact", fact.text));
+    return card;
+  });
+  if (!cards.length) cards.push(el("div", "card dim", facts.length ? "No fact matches." : "Nothing remembered here yet."));
+  $("facts").replaceChildren(...cards);
+}
+
+// A fact is replaced by its subject, so editing keeps the subject fixed.
+function openForm(fact) {
+  $("subject").value = fact ? fact.subject : "";
+  $("subject").readOnly = Boolean(fact);
+  $("text").value = fact ? fact.text : "";
+  $("form").hidden = false;
+  $(fact ? "text" : "subject").focus();
+}
+
+function closeForm() {
+  $("form").hidden = true;
+}
+
+async function start() {
+  try {
+    const saved = await request("/api/workspaces");
+    const options = saved.workspaces.map((path) => new Option(path, path, false, path === saved.default));
+    $("folder").replaceChildren(...options, new Option("Chats without a folder", ""));
+  } catch (error) {
+    $("folder").replaceChildren(new Option("Chats without a folder", ""));
+  }
+  const result = await rpc("list");
+  if (!result) return;
+  $("capture").checked = result.config.capture;
+  $("model").value = result.config.model;
+  $("provider").value = result.config.provider;
+}
+
+$("folder").onchange = () => { closeForm(); rpc("list"); };
+$("filter").oninput = render;
+$("add").onclick = () => openForm(null);
+$("cancel").onclick = closeForm;
+$("form").onsubmit = async (event) => {
+  event.preventDefault();
+  if (await rpc("save", { subject: $("subject").value, text: $("text").value })) closeForm();
+};
+$("settings").onsubmit = async (event) => {
+  event.preventDefault();
+  const config = { capture: $("capture").checked, model: $("model").value.trim(), provider: $("provider").value.trim() };
+  $("saved").textContent = (await rpc("save_config", { config })) ? "Saved." : "";
+};
+// Learning happens in the background, so look again on coming back to the page.
+document.addEventListener("visibilitychange", () => { if (!document.hidden) rpc("list"); });
+start();
+</script>
+</body>
+</html>
