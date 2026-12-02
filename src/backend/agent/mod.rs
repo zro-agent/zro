@@ -30,7 +30,6 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::backend::{
     modules::{Modules, USE_TOOL},
-    tools::ToolSet,
     workspace::Workspace,
 };
 
@@ -391,13 +390,10 @@ async fn cancelled(flag: &AtomicBool) {
     }
 }
 
-/// Built-in tools when there is a folder to work in, plus the modules' tools. A module
-/// tool replaces a built-in of the same name, so any tool can be swapped out.
+/// What the model is offered: the modules' tools, none of them its own. Those that work on
+/// a folder are left out of a chat without one.
 pub(crate) fn tools(workspace: Option<&Workspace>, modules: &Modules) -> Vec<DynamicTool> {
-    let mut tools = workspace.map(|workspace| ToolSet::new(workspace).tools()).unwrap_or_default();
-    let module_tools = modules.tools();
-    tools.retain(|tool| !module_tools.iter().any(|module| module.name() == tool.name()));
-    tools.extend(module_tools);
+    let mut tools = modules.tools(workspace.is_some());
     tools.extend(modules.deferred_access());
     // A chat's own allow/deny list applies to everything above, `tool_search` and `use_tool` too.
     if let Some(filter) = modules.tool_filter() {
@@ -531,19 +527,22 @@ mod tests {
         assert!(serde_json::from_str::<super::ToolFilter>(r#"{"allow":[],"deny":[]}"#).is_err());
     }
 
-    #[test]
-    fn a_chats_tool_list_limits_what_the_model_is_offered() {
+    #[tokio::test]
+    async fn a_chats_tool_list_limits_what_the_model_is_offered() {
         use crate::backend::modules::SessionContext;
         let dir = tempfile::tempdir().unwrap();
         let workspace = crate::backend::workspace::Workspace::open(dir.path().to_str().unwrap()).unwrap();
+        let basic = crate::backend::modules::basic().await;
         let names = |filter: Option<super::ToolFilter>| {
-            let modules = Modules::none().for_session(&SessionContext::default(), filter);
+            let modules = Modules::new(vec![basic.clone()]).for_session(&SessionContext::default(), filter);
             let mut names: Vec<String> =
                 super::tools(Some(&workspace), &modules).iter().map(|tool| tool.name().to_string()).collect();
             names.sort();
             names
         };
         assert_eq!(names(None), ["bash", "edit", "read", "write"]);
+        assert!(super::tools(None, &Modules::new(vec![basic.clone()])).is_empty(), "no folder, no file tools");
+        assert!(super::tools(Some(&workspace), &Modules::none()).is_empty(), "the agent ships none of its own");
         assert_eq!(names(Some(super::ToolFilter::Allow(vec!["read".into(), "edit".into()]))), ["edit", "read"]);
         assert_eq!(names(Some(super::ToolFilter::Deny(vec!["bash".into(), "write".into()]))), ["edit", "read"]);
     }

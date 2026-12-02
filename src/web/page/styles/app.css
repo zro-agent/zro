@@ -816,7 +816,8 @@ input.dd-trigger + .dd-caret {
   white-space: nowrap;
 }
 
-.list .folder-row button {
+.list .folder-row button,
+.list .tool-row button {
   width: auto;
   padding: var(--pad-small);
   border: 1px solid var(--line);

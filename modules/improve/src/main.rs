@@ -8,7 +8,7 @@ mod analyse;
 mod state;
 
 use serde_json::{Value, json};
-use state::{State, Status, Turn};
+use state::{Fix, State, Status, Turn};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -93,7 +93,7 @@ fn update(app: &App, change: impl FnOnce(&mut State) -> Result<(), String>) -> R
     state.save(Path::new(FILE))
 }
 
-/// What the page asks: `list`, `decide`, `analyse` or `save_model`, for one folder ("" for chats without
+/// What the page asks: `list`, `decide`, `analyse`, `propose_fix`, `drop_fix` or `save_model`, for one folder ("" for chats without
 /// one). Every action answers with the folder as it now is.
 fn rpc(app: &App, payload: &Value) -> Result<Value, String> {
     let workspace = payload["workspace"].as_str().unwrap_or_default().to_string();
@@ -105,6 +105,18 @@ fn rpc(app: &App, payload: &Value) -> Result<Value, String> {
             update(app, |state| state.decide(id, status, payload["text"].as_str()))?;
         }
         "analyse" => start_review(app, workspace.clone())?,
+        "propose_fix" => {
+            let text = |name: &str| payload[name].as_str().unwrap_or_default().to_string();
+            start_fix(app, text("module"), text("file"))?;
+        }
+        // Applied or rejected on the page: either way it is no longer waiting.
+        "drop_fix" => {
+            let id = payload["id"].as_u64().ok_or("which proposal?")?;
+            update(app, |state| {
+                state.fixes.retain(|fix| fix.id != id);
+                Ok(())
+            })?;
+        }
         "save_model" => update(app, |state| {
             state.model = payload["model"].as_str().unwrap_or_default().to_string();
             state.provider = payload["provider"].as_str().unwrap_or_default().to_string();
@@ -120,9 +132,25 @@ fn rpc(app: &App, payload: &Value) -> Result<Value, String> {
         "turns": state.turns.iter().filter(|turn| turn.workspace == workspace).count(),
         "running": review.running,
         "note": review.note,
+        "fixes": state.fixes,
         "model": state.model,
         "provider": state.provider,
     }))
+}
+
+/// Marks a review as running; only one at a time.
+fn begin(app: &App) -> Result<(), String> {
+    let mut review = app.review.lock().unwrap_or_else(|e| e.into_inner());
+    if review.running {
+        return Err("a review is already running".into());
+    }
+    *review = Review { running: true, note: String::new() };
+    Ok(())
+}
+
+fn finish(app: &App, outcome: Result<String, String>) {
+    let note = outcome.unwrap_or_else(|error| format!("Review failed: {error}"));
+    *app.review.lock().unwrap_or_else(|e| e.into_inner()) = Review { running: false, note };
 }
 
 /// Starts a review and returns at once: it takes longer than the host waits.
@@ -134,13 +162,7 @@ fn start_review(app: &App, workspace: String) -> Result<(), String> {
     if turns.is_empty() {
         return Err("there are no turns to review in this folder yet".into());
     }
-    {
-        let mut review = app.review.lock().unwrap_or_else(|e| e.into_inner());
-        if review.running {
-            return Err("a review is already running".into());
-        }
-        *review = Review { running: true, note: String::new() };
-    }
+    begin(app)?;
     let app = app.clone();
     tokio::spawn(async move {
         let outcome = app.api.review(&turns, &rules, &chosen).await.and_then(|proposals| {
@@ -149,14 +171,37 @@ fn start_review(app: &App, workspace: String) -> Result<(), String> {
                 added = proposals.iter().filter(|found| state.propose(&workspace, &found.rule, &found.why)).count();
                 Ok(())
             })?;
-            Ok(added)
+            Ok(match added {
+                0 => "Review done: no new rule to propose.".into(),
+                added => format!("Review done: {added} new proposal(s)."),
+            })
         });
-        let note = match outcome {
-            Ok(0) => "Review done: no new rule to propose.".into(),
-            Ok(added) => format!("Review done: {added} new proposal(s)."),
-            Err(error) => format!("Review failed: {error}"),
+        finish(&app, outcome);
+    });
+    Ok(())
+}
+
+/// The same for one script, from the turns of every folder, since tools are shared.
+fn start_fix(app: &App, module: String, file: String) -> Result<(), String> {
+    let state = State::load(Path::new(FILE))?;
+    let (turns, chosen) = (state.turns, (state.model, state.provider));
+    begin(app)?;
+    let app = app.clone();
+    tokio::spawn(async move {
+        let outcome = async {
+            let before = app.api.script(&module, &file).await?;
+            let Some(found) = app.api.fix(&file, &before, &turns, &chosen).await? else {
+                return Ok(format!("No change proposed for {file}."));
+            };
+            let fix = Fix { id: 0, module: module.clone(), file: file.clone(), before, after: found.content, why: found.why };
+            update(&app, |state| {
+                state.propose_fix(fix);
+                Ok(())
+            })?;
+            Ok(format!("A change to {file} is waiting for you."))
         };
-        *app.review.lock().unwrap_or_else(|e| e.into_inner()) = Review { running: false, note };
+        let outcome = outcome.await;
+        finish(&app, outcome);
     });
     Ok(())
 }

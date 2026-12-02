@@ -1,6 +1,6 @@
 # Core Requirements — the harness
 
-The agent loop, the four built-in tools, and the one door modules knock on.
+The agent loop and the one door modules knock on. The core has no tools of its own.
 Everything about module processes, protocols and hooks lives in `modules.md`.
 If a change needs edits on both sides of that door, change the contract here first.
 
@@ -30,9 +30,8 @@ src/
     turn.rs            Turn: the event log a running reply is written to
     agent/
       mod.rs           MainAgent: AgentBuilder + AgentRunner
-    tools/
-      mod.rs           ToolSet: read, write, edit, bash
-    modules.rs      module processes, module tools, the hook (see modules.md)
+    modules.rs       module processes, module tools, the hook (see modules.md)
+    lua.rs           Lua modules: sandbox, host functions, safe script changes
   web/
     mod.rs  api.rs     axum routes
     page/              browser UI
@@ -45,9 +44,9 @@ flowchart TD
     API --> CM[chat.rs ChatManager]
     CM --> ST[(store.rs sqlite)]
     CM --> AG[agent/MainAgent]
-    AG -->|AgentBuilder| T[tools/ToolSet]
-    T --> B[read · write · edit · bash]
-    T --> X[modules.rs module tools]
+    AG -->|AgentBuilder| X[modules.rs module tools]
+    X --> L[lua.rs]
+    L --> B[basic: read · write · edit · bash]
     AG -->|add_hook| H[modules.rs ModuleHook]
     AG -->|AgentRunner| P[provider.rs model]
 ```
@@ -74,26 +73,16 @@ flowchart TD
 - A run can be cancelled mid-flight; cancelling drops the stream.
 - `max_turns` caps tool-calling loops (currently 64).
 
-## 3. Built-in tools
+## 3. Tools
 
-Exactly four, all bound to the chat's workspace folder (each chat has its own):
+The core ships none. `read`, `bash`, `edit` and `write` are the bundled `basic` module,
+Lua scripts in `modules/basic/` (see `modules.md` §12). What the core keeps is what a
+script must not be able to change:
 
-| Tool | Job |
-|---|---|
-| `read` | Read a file, or one window of it |
-| `write` | Write a whole file |
-| `edit` | Replace one exact snippet |
-| `bash` | Run one shell command inside the workspace: bash (else `sh`) on Linux and macOS, PowerShell on Windows |
-
-Each tool declares the arguments it takes (`ToolSpec`), and the model is told
-about them before it picks one. A tool's answer is text; the model gets it in
-the same run that asked for it.
-
-- Output is capped (`50 KB`, `2000` lines) so a big file cannot flood the model.
-- `bash` has a timeout (`120s`) and is killed on drop.
-- Tools run only inside the workspace root.
-- The tool list reaches `AgentBuilder` through one seam (`ToolSet::tools()`),
-  so a new tool source needs no change in `agent.rs`.
+- File functions reach only the chat's folder (`Workspace::resolve`), symlinks included.
+- A command is killed, with what it started, on timeout or cancel.
+- A changed script is swapped in one move, the old one kept, the shipped one restorable.
+- The tool list reaches `AgentBuilder` through one seam (`agent::tools()`).
 
 ## 4. The module seam (host side only)
 
@@ -120,10 +109,8 @@ flowchart LR
 ```
 
 1. **A tool slot.** Each module tool becomes a `DynamicTool` registered on
-   `AgentBuilder`. Module tools work with or without a workspace folder, and a module
-   tool named like a built-in (`read`, `write`, `edit`, `bash`) replaces it, so any
-   built-in can be swapped for a safer or smarter one. `agent::tools()` is the one
-   place the two sources are merged.
+   `AgentBuilder`. A tool that declares `workspace` is offered
+   only in a chat with a folder. A tool named like a `basic` one replaces it.
 2. **A hook slot.** Exactly one `ModuleHook` is installed with
    `AgentBuilder::add_hook`, and only when a module subscribed to a tool hook.
    Turn hooks (`before_turn`, `after_turn`, `turn_cancelled`) are called by `ChatManager` around the run.

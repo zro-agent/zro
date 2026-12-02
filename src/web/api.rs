@@ -1,6 +1,7 @@
 use super::AppState;
 use crate::backend::auth::{self, LOGINS, LoginStatus};
 use crate::backend::config::AppConfig;
+use crate::backend::lua;
 use crate::backend::provider::{self, Auth};
 use crate::backend::workspace::Workspace;
 use crate::backend::{
@@ -152,19 +153,9 @@ pub(super) struct ToolScope {
     deferred: bool,
 }
 
-/// Every tool agents can use: the built-ins, the two that find deferred tools, then each module's.
+/// Every tool agents can use: the two that find deferred tools, then each module's.
 pub(super) async fn get_tools(State(state): State<AppState>) -> Json<Vec<ToolScope>> {
     let module_tools = state.chat_manager.modules().await.declared();
-    let built_in = crate::backend::tools::ToolSet::specs()
-        .into_iter()
-        // A module tool of the same name replaces the built-in, so list only the one that runs.
-        .filter(|spec| !module_tools.iter().any(|(_, tool)| !tool.deferred && tool.name == spec.name))
-        .map(|spec| ToolScope {
-            name: spec.name.to_string(),
-            description: spec.description.to_string(),
-            source: "built-in".to_string(),
-            deferred: false,
-        });
     // These two stand in for deferred tools and only reach the model while a module has some.
     let search = [(TOOL_SEARCH, TOOL_SEARCH_ABOUT), (USE_TOOL, USE_TOOL_ABOUT)].map(|(name, about)| ToolScope {
         name: name.to_string(),
@@ -178,7 +169,7 @@ pub(super) async fn get_tools(State(state): State<AppState>) -> Json<Vec<ToolSco
         source: module.clone(),
         deferred: tool.deferred,
     });
-    Json(built_in.chain(search).chain(from_modules).collect())
+    Json(search.into_iter().chain(from_modules).collect())
 }
 
 /// The modules loaded right now, with their tools and pages.
@@ -763,6 +754,64 @@ pub(super) async fn module_rpc(
         Ok(result) => Ok(Json(result)),
         Err(error) => Err((StatusCode::BAD_REQUEST, error.to_string())),
     }
+}
+
+/// The scripts of a Lua module that can be changed, with what each can be restored to.
+pub(super) async fn get_scripts(
+    State(state): State<AppState>,
+    UrlPath(module): UrlPath<String>,
+) -> Result<Json<Vec<lua::Script>>, (StatusCode, String)> {
+    let dir = state.chat_manager.modules().await.script_dir(&module).map_err(not_found)?;
+    lua::scripts(&dir).map(Json).map_err(bad_request)
+}
+
+#[derive(Deserialize)]
+pub(super) struct ScriptChange {
+    content: String,
+    /// Swap the file in when nothing fails; otherwise only report.
+    #[serde(default)]
+    apply: bool,
+}
+
+#[derive(Serialize)]
+pub(super) struct ScriptOutcome {
+    failures: Vec<String>,
+    applied: bool,
+}
+
+/// Checks new content for a script, and applies it when asked and nothing fails. The check
+/// runs the new code, so this is for a change a person has read.
+pub(super) async fn change_script(
+    State(state): State<AppState>,
+    UrlPath((module, file)): UrlPath<(String, String)>,
+    Json(change): Json<ScriptChange>,
+) -> Result<Json<ScriptOutcome>, (StatusCode, String)> {
+    let dir = state.chat_manager.modules().await.script_dir(&module).map_err(not_found)?;
+    let failures = lua::check_change(&dir, &file, &change.content).await.map_err(bad_request)?;
+    let applied = change.apply && failures.is_empty();
+    if applied {
+        lua::replace(&dir, &file, &change.content).map_err(bad_request)?;
+        // Names and descriptions are read once, so load the module again.
+        state.chat_manager.load_modules().await;
+    }
+    Ok(Json(ScriptOutcome { failures, applied }))
+}
+
+#[derive(Deserialize)]
+pub(super) struct ScriptVersion {
+    /// `pristine`, or an id from the script's `versions`.
+    version: String,
+}
+
+pub(super) async fn restore_script(
+    State(state): State<AppState>,
+    UrlPath((module, file)): UrlPath<(String, String)>,
+    Json(wanted): Json<ScriptVersion>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let dir = state.chat_manager.modules().await.script_dir(&module).map_err(not_found)?;
+    lua::restore(&dir, &file, &wanted.version).map_err(bad_request)?;
+    state.chat_manager.load_modules().await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// A module's script runs one tool in a chat: the body is the tool's arguments, the answer

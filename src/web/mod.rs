@@ -59,6 +59,9 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/sessions/:id/tools/:name", post(api::run_tool))
         .route("/api/sessions/:id/compact", post(api::compact_session))
         .route("/api/modules/:name/rpc", post(api::module_rpc))
+        .route("/api/modules/:name/scripts", get(api::get_scripts))
+        .route("/api/modules/:name/scripts/:file", post(api::change_script))
+        .route("/api/modules/:name/scripts/:file/restore", post(api::restore_script))
         .route("/api/modules", get(api::get_modules).post(api::reload_modules))
         .route("/api/agent/default", get(api::get_default_agent_settings))
         .route(
@@ -540,7 +543,7 @@ for line in sys.stdin:
         let store = std::sync::Arc::new(crate::backend::store::Store::open(dir.path()).unwrap());
         let manager = std::sync::Arc::new(ChatManager::new(store.clone()).unwrap());
         manager
-            .set_modules(vec![std::sync::Arc::new(Module::start(module.path().to_path_buf()).await.unwrap())])
+            .set_modules(vec![crate::backend::modules::basic().await, std::sync::Arc::new(Module::start(module.path().to_path_buf()).await.unwrap())])
             .await;
         let app = create_router(AppState {
             chat_manager: manager,
@@ -564,15 +567,14 @@ for line in sys.stdin:
         assert_eq!(call(&app, "POST", "/api/sessions/missing/tools/read", json!({})).await.0, StatusCode::BAD_REQUEST);
     }
 
-    /// The tools list always names the four built-ins and the two search tools, folder or not.
+    /// With no modules, the only tools are the two that stand in for deferred ones.
     #[tokio::test]
-    async fn the_tools_list_shows_built_ins_even_without_a_folder() {
+    async fn the_app_ships_no_tools_of_its_own() {
         let dir = tempfile::tempdir().unwrap();
         let app = test_app(dir.path());
         let (_, tools) = call(&app, "GET", "/api/tools", json!(null)).await;
         let names: Vec<&str> = tools.as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["read", "bash", "edit", "write", "tool_search", "use_tool"]);
-        assert!(!tools[0]["description"].as_str().unwrap().is_empty());
+        assert_eq!(names, ["tool_search", "use_tool"]);
     }
 
     /// Probing a provider that is not saved yet asks its kind, not the default provider.

@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use crate::backend::lua;
 
 /// Longest an event or a default tool call may take. A silent module is a hung turn.
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -64,7 +65,14 @@ pub struct ModuleTool {
     /// with `use_tool`. For modules with many tools, so they do not fill the prompt.
     #[serde(default)]
     pub deferred: bool,
+    /// Works on the chat's folder, so a chat without one is not offered it.
+    #[serde(default)]
+    pub workspace: bool,
 }
+
+/// The bundled module with the file and shell tools. Any other module's tool of the same
+/// name takes its place.
+pub const BASIC: &str = "basic";
 
 /// A page a module serves from its `web/` folder, linked from the chat sidebar.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -143,6 +151,31 @@ struct Process {
 }
 
 impl Process {
+    /// Starts the program a module folder holds.
+    fn spawn(dir: &Path) -> Result<Self> {
+        let (mut command, program) = launcher(dir)?;
+        command
+            .current_dir(dir)
+            // Where a module can reach the app's own API (start chats, read messages).
+            .env("ZRO_API_URL", format!("http://127.0.0.1:{}", crate::backend::config::port()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            // A module's chatter must never reach the model as tool output.
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true);
+        let mut child = command
+            .spawn()
+            .with_context(|| format!("could not start {program} in {}", dir.display()))?;
+        let stdin = child.stdin.take().context("no stdin")?;
+        let stdout = child.stdout.take().context("no stdout")?;
+        Ok(Process {
+            _child: child,
+            stdin,
+            stdout: BufReader::new(stdout).lines(),
+            owed: 0,
+        })
+    }
+
     async fn call(&mut self, message: &Value, limit: Duration) -> Result<String> {
         let mut line = message.to_string();
         line.push('\n');
@@ -178,36 +211,30 @@ pub struct Module {
     instructions: Option<ModuleInstructions>,
     /// How long a tool call or `rpc` may take.
     call_timeout: Duration,
-    /// Callers queue here: one message is in flight at a time.
-    process: Arc<tokio::sync::Mutex<Process>>,
+    backend: Backend,
+}
+
+/// What answers a module's messages.
+enum Backend {
+    /// A child process. Callers queue here: one message is in flight at a time.
+    Process(Arc<tokio::sync::Mutex<Process>>),
+    /// A fresh Lua interpreter per call, reading the scripts in the module's folder.
+    Lua,
 }
 
 impl Module {
-    /// Starts the process and completes the `init` handshake, or explains why not.
+    /// Loads a Lua module, or starts a process and completes the `init` handshake, or
+    /// explains why not.
     pub(crate) async fn start(dir: PathBuf) -> Result<Self> {
-        let (mut command, program) = launcher(&dir)?;
-        command
-            .current_dir(&dir)
-            // Where a module can reach the app's own API (start chats, read messages).
-            .env("ZRO_API_URL", format!("http://127.0.0.1:{}", crate::backend::config::port()))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            // A module's chatter must never reach the model as tool output.
-            .stderr(Stdio::inherit())
-            .kill_on_drop(true);
-        let mut child = command
-            .spawn()
-            .with_context(|| format!("could not start {program} in {}", dir.display()))?;
-        let stdin = child.stdin.take().context("no stdin")?;
-        let stdout = child.stdout.take().context("no stdout")?;
-        let mut process = Process {
-            _child: child,
-            stdin,
-            stdout: BufReader::new(stdout).lines(),
-            owed: 0,
+        let init = json!({"type": "init"});
+        let (backend, reply) = if dir.join(lua::ENTRY).is_file() {
+            (Backend::Lua, lua::call(&dir, init, INIT_TIMEOUT).await?)
+        } else {
+            let mut process = Process::spawn(&dir)?;
+            let reply = process.call(&init, INIT_TIMEOUT).await?;
+            (Backend::Process(Arc::new(tokio::sync::Mutex::new(process))), reply)
         };
 
-        let reply = process.call(&json!({"type": "init"}), INIT_TIMEOUT).await?;
         let init: InitReply = serde_json::from_str(&reply)
             .with_context(|| format!("init reply is not valid: {}", truncate(&reply)))?;
         let name = if init.name.is_empty() {
@@ -232,15 +259,19 @@ impl Module {
             pages,
             instructions: init.instructions.filter(|instructions| !instructions.text.trim().is_empty()),
             call_timeout: init.timeout.map_or(CALL_TIMEOUT, |seconds| Duration::from_secs(seconds.clamp(1, MAX_TOOL_SECONDS))),
-            process: Arc::new(tokio::sync::Mutex::new(process)),
+            backend,
         })
     }
 
-    /// One message and its reply. Callers wait their turn, for as long as a tool call may
-    /// take. The exchange runs as its own task, so a caller that gives up (a cancelled turn)
-    /// leaves the reply to be read and the process usable.
+    /// One message and its reply. A process takes one at a time: callers wait their turn, for
+    /// as long as a tool call may take, and the exchange runs as its own task, so a caller that
+    /// gives up (a cancelled turn) leaves the reply to be read and the process usable. A Lua
+    /// call has no process to share, and giving up stops it.
     async fn exchange(&self, message: Value, limit: Duration) -> Result<String> {
-        let mut process = tokio::time::timeout(self.call_timeout, self.process.clone().lock_owned())
+        let Backend::Process(process) = &self.backend else {
+            return lua::call(&self.dir, message, limit).await;
+        };
+        let mut process = tokio::time::timeout(self.call_timeout, process.clone().lock_owned())
             .await
             .map_err(|_| anyhow!("module is busy"))?;
         tokio::spawn(async move { process.call(&message, limit).await }).await?
@@ -323,7 +354,7 @@ fn launcher(dir: &Path) -> Result<(Command, String)> {
         command.current_dir(dir);
         return Ok((command, "./module".to_string()));
     }
-    bail!("no module.py, module.ts, module.js or module found")
+    bail!("no module.lua, module.py, module.ts, module.js or module found")
 }
 
 fn which(program: &str) -> bool {
@@ -395,7 +426,7 @@ pub struct Modules {
 }
 
 impl Modules {
-    /// No modules at all: the built-in four tools and nothing else.
+    /// No modules at all: an agent with no tools.
     #[must_use]
     pub fn none() -> Self {
         Self::new(Vec::new())
@@ -444,19 +475,27 @@ impl Modules {
         self.modules.iter().map(|module| module.name.clone()).collect()
     }
 
-    /// One `DynamicTool` per tool a module declared and did not defer, bound to a live process.
-    pub fn tools(&self) -> Vec<DynamicTool> {
-        let declared = self.modules.iter().flat_map(|module| module.tools.iter().map(move |tool| (module, tool)));
-        declared
-            .filter(|(_, tool)| !tool.deferred)
+    /// Every tool in force: all that the modules declared, less a `basic` one that another
+    /// module also provides.
+    fn in_force(&self) -> impl Iterator<Item = (&Arc<Module>, &ModuleTool)> {
+        let declared = || self.modules.iter().flat_map(|module| module.tools.iter().map(move |tool| (module, tool)));
+        declared().filter(move |(module, tool)| {
+            module.name != BASIC || !declared().any(|(other, same)| other.name != BASIC && !same.deferred && same.name == tool.name)
+        })
+    }
+
+    /// One `DynamicTool` per tool in force that is not deferred. Without a folder, those that
+    /// need one are left out.
+    pub fn tools(&self, has_workspace: bool) -> Vec<DynamicTool> {
+        self.in_force()
+            .filter(|(_, tool)| !tool.deferred && (has_workspace || !tool.workspace))
             .filter_map(|(module, tool)| module_tool(module, tool, self.context.clone()))
             .collect()
     }
 
-    /// Every tool every module declared, with the module it came from.
+    /// Every tool in force, with the module it came from.
     pub fn declared(&self) -> Vec<(String, ModuleTool)> {
-        let declared = self.modules.iter().flat_map(|module| module.tools.iter().map(move |tool| (module, tool)));
-        declared.map(|(module, tool)| (module.name.clone(), tool.clone())).collect()
+        self.in_force().map(|(module, tool)| (module.name.clone(), tool.clone())).collect()
     }
 
     fn deferred(&self) -> Vec<(&Arc<Module>, &ModuleTool)> {
@@ -551,6 +590,12 @@ impl Modules {
     pub async fn rpc(&self, module: &str, payload: Value) -> Result<Value> {
         let found = self.modules.iter().find(|candidate| candidate.name == module);
         found.ok_or_else(|| anyhow!("No module named {module}"))?.rpc(payload).await
+    }
+
+    /// The folder of a loaded Lua module, whose scripts can be changed.
+    pub fn script_dir(&self, module: &str) -> Result<PathBuf> {
+        let found = self.modules.iter().find(|candidate| candidate.name == module && matches!(candidate.backend, Backend::Lua));
+        found.map(|module| module.dir.clone()).ok_or_else(|| anyhow!("No Lua module named {module}"))
     }
 
     /// Where a module's static pages live, if it has any: `<module folder>/web`.
@@ -733,6 +778,8 @@ pub struct ModuleSummary {
     pub tools: Vec<String>,
     pub hooks: Vec<String>,
     pub pages: Vec<PageLink>,
+    /// A Lua module, whose scripts can be changed and restored.
+    pub lua: bool,
 }
 
 /// A page to open from the sidebar: its title and where it is served.
@@ -757,6 +804,7 @@ impl ModuleList {
                 .modules
                 .iter()
                 .map(|module| ModuleSummary {
+                    lua: matches!(module.backend, Backend::Lua),
                     name: module.name.clone(),
                     tools: module.tools.iter().map(|tool| tool.name.clone()).collect(),
                     hooks: module.hooks.clone(),
@@ -774,6 +822,13 @@ impl ModuleList {
             tools: modules.declared().into_iter().map(|(_, tool)| tool.name).collect(),
         }
     }
+}
+
+/// The bundled `basic` module, loaded from the repository, for tests that need real tools.
+#[cfg(test)]
+pub(crate) async fn basic() -> Arc<Module> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("modules").join(BASIC);
+    Arc::new(Module::start(dir).await.unwrap())
 }
 
 #[cfg(test)]
@@ -825,7 +880,7 @@ for line in sys.stdin:
         let modules = Modules::new(vec![module.clone()]);
 
         assert_eq!(modules.names(), vec!["demo".to_string()]);
-        let tools = modules.tools();
+        let tools = modules.tools(false);
         assert_eq!(tools.len(), 1);
 
         let answer = module.call_tool("echo", json!({"x": 1}), None).await.unwrap();
@@ -868,9 +923,7 @@ for line in sys.stdin:
     print(json.dumps(reply), flush=True)
 "#,
         )]);
-        let modules = Modules::new(vec![Arc::new(
-            Module::start(dir.path().to_path_buf()).await.unwrap(),
-        )]);
+        let modules = Modules::new(vec![super::basic().await, Arc::new(Module::start(dir.path().to_path_buf()).await.unwrap())]);
 
         let done = || MockStreamEvent::final_response(rig_core::completion::Usage::default());
         let model = MockCompletionModel::from_stream_turns([
@@ -912,7 +965,6 @@ for line in sys.stdin:
         assert!(history.contains("echo-tool says: hi"), "{history}");
     }
 
-    /// Module tools do not need a folder, and one named like a built-in replaces it.
     #[tokio::test]
     async fn modules_append_to_or_replace_the_default_instructions() {
         let start = |init: &str| {
@@ -929,6 +981,7 @@ for line in sys.stdin:
         assert_eq!(both.instructions("mine".into(), true), "mine\n\nbe brief", "a chat's own instructions survive a replace");
     }
 
+    /// `basic` tools need a folder; another module's tool of the same name replaces one.
     #[tokio::test]
     async fn module_tools_stand_alone_and_replace_built_ins_of_the_same_name() {
         let dir = folder(&[(
@@ -939,9 +992,7 @@ for line in sys.stdin:
     print(json.dumps({"name": "swap", "tools": [{"name": "echo"}, {"name": "read"}]}), flush=True)
 "#,
         )]);
-        let modules = Modules::new(vec![Arc::new(
-            Module::start(dir.path().to_path_buf()).await.unwrap(),
-        )]);
+        let modules = Modules::new(vec![super::basic().await, Arc::new(Module::start(dir.path().to_path_buf()).await.unwrap())]);
         let names = |tools: Vec<DynamicTool>| -> Vec<String> {
             let mut names: Vec<_> = tools.iter().map(|tool| tool.name().to_string()).collect();
             names.sort();
@@ -952,7 +1003,7 @@ for line in sys.stdin:
 
         let workspace = crate::backend::workspace::Workspace::open(&dir.path().to_string_lossy()).unwrap();
         let all = names(crate::backend::agent::tools(Some(&workspace), &modules));
-        assert_eq!(all, ["bash", "echo", "edit", "read", "write"], "one `read`, the module's");
+        assert_eq!(all, ["bash", "echo", "edit", "read", "write"], "one `read`: the other module's, not basic's");
     }
 
     /// Turn hooks: a module can rewrite or refuse the message, and is told how it ended.
@@ -1158,7 +1209,7 @@ for line in sys.stdin:
         )]);
         let modules = Modules::new(vec![Arc::new(Module::start(dir.path().to_path_buf()).await.unwrap())]);
         assert!(modules.deferred_access().is_empty());
-        assert_eq!(modules.tools().len(), 1);
+        assert_eq!(modules.tools(false).len(), 1);
     }
 
     /// A module may ask for more time per tool call, within limits; asking for nothing keeps 10s.

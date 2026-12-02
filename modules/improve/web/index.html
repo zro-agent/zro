@@ -9,6 +9,13 @@
 <link rel="stylesheet" href="/assets/styles/theme.css">
 <link rel="stylesheet" href="/assets/styles/module.css">
 <script src="/assets/lib/theme.js"></script>
+<style>
+.diff { margin: 0; max-height: 320px; overflow: auto; font-size: var(--text-sm); line-height: 1.4; }
+.diff div { white-space: pre; }
+.diff .gone { color: var(--bad); }
+.diff .came { color: var(--ok); }
+.checks { white-space: pre-wrap; }
+</style>
 </head>
 <body>
 <main>
@@ -24,6 +31,14 @@
   <p class="dim small">A review is one model call over the logged turns.</p>
   <label>Model for reviews (all folders) <select id="model"></select></label>
 
+  <h2>Tool changes</h2>
+  <p class="dim small">A Lua script can be rewritten from how turns that used it went. Nothing changes until you apply it.</p>
+  <div class="row">
+    <label class="grow">Script <select id="script"></select></label>
+    <button id="propose" type="button">Propose a change</button>
+  </div>
+  <div id="fixes" class="stack"></div>
+
   <h2>Proposed</h2>
   <div id="proposed" class="stack"></div>
   <h2>Approved</h2>
@@ -33,6 +48,7 @@
 const $ = (id) => document.getElementById(id);
 let timer = null;
 let shown = "";
+let shownFixes = "";
 
 async function request(url, options) {
   const res = await fetch(url, options);
@@ -96,6 +112,14 @@ function card(rule) {
 function render(result) {
   $("analyse").disabled = result.running || !result.turns;
   $("info").textContent = result.running ? "Reviewing…" : result.note || result.turns + " turn(s) logged.";
+  $("propose").disabled = result.running || !$("script").options.length;
+  const fixes = JSON.stringify(result.fixes);
+  if (fixes !== shownFixes) {
+    shownFixes = fixes;
+    const cards = result.fixes.map(fixCard);
+    if (!cards.length) cards.push(el("div", "card dim", "No tool change is waiting."));
+    $("fixes").replaceChildren(...cards);
+  }
   // Redrawing would throw away wording being edited, so only do it when the rules change.
   const next = JSON.stringify([$("folder").value, result.rules]);
   if (next === shown) return;
@@ -141,6 +165,85 @@ async function loadModels(provider, model) {
   });
 }
 
+// Which lines went and which came: the longest common run of lines stays unmarked.
+function diff(before, after) {
+  const a = before.split("\n"), b = after.split("\n");
+  const common = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--)
+    for (let j = b.length - 1; j >= 0; j--)
+      common[i][j] = a[i] === b[j] ? common[i + 1][j + 1] + 1 : Math.max(common[i + 1][j], common[i][j + 1]);
+  const box = el("pre", "diff");
+  const line = (cls, mark, text) => box.append(el("div", cls, mark + " " + text));
+  let i = 0, j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) { line("", " ", a[i]); i++; j++; }
+    else if (i < a.length && (j === b.length || common[i + 1][j] >= common[i][j + 1])) line("gone", "-", a[i++]);
+    else line("came", "+", b[j++]);
+  }
+  return box;
+}
+
+const scriptUrl = (module, file) => "/api/modules/" + encodeURIComponent(module) + "/scripts" + (file ? "/" + encodeURIComponent(file) : "");
+
+// Checks, and applies when asked. Both run the proposed code, so both ask first.
+async function tryFix(fix, apply, out) {
+  const warning = apply
+    ? "Apply this change to " + fix.file + "? Its examples run first, which runs the new code on this machine."
+    : "Run the examples? This runs the proposed code on this machine, so read the diff first.";
+  if (!window.confirm(warning)) return;
+  out.textContent = "Running…";
+  try {
+    const now = (await request(scriptUrl(fix.module))).find((script) => script.file === fix.file);
+    if (!now || now.content !== fix.before) {
+      out.textContent = "The script has changed since this was proposed. Reject it and propose again.";
+      return;
+    }
+    const outcome = await request(scriptUrl(fix.module, fix.file), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content: fix.after, apply }),
+    });
+    if (outcome.applied) {
+      await rpc("drop_fix", { id: fix.id });
+      $("info").textContent = fix.file + " changed. Undo it in Settings → Modules.";
+    } else {
+      out.textContent = outcome.failures.length ? outcome.failures.join("\n") : "All examples passed.";
+    }
+  } catch (error) {
+    out.textContent = error.message;
+  }
+}
+
+function fixCard(fix) {
+  const box = el("div", "card");
+  const out = el("div", "small checks");
+  out.setAttribute("role", "status");
+  const row = el("div", "row");
+  row.append(
+    button("Run checks", "", () => tryFix(fix, false, out)),
+    button("Apply", "primary", () => tryFix(fix, true, out)),
+    button("Reject", "danger", () => rpc("drop_fix", { id: fix.id })),
+  );
+  box.append(el("span", "name", fix.module + "/" + fix.file), el("div", "dim small", fix.why), diff(fix.before, fix.after), row, out);
+  return box;
+}
+
+async function loadScripts() {
+  try {
+    const { modules } = await request("/api/modules");
+    for (const module of modules.filter((m) => m.lua)) {
+      for (const script of await request(scriptUrl(module.name))) {
+        if (script.file === "module.lua") continue;
+        $("script").add(new Option(module.name + "/" + script.file, JSON.stringify([module.name, script.file])));
+      }
+    }
+  } catch (error) {
+    $("notice").textContent = error.message;
+    $("notice").hidden = false;
+  }
+  $("propose").disabled = !$("script").options.length;
+}
+
 async function start() {
   try {
     const saved = await request("/api/workspaces");
@@ -149,12 +252,17 @@ async function start() {
   } catch (error) {
     $("folder").replaceChildren(new Option("Chats without a folder", ""));
   }
+  await loadScripts();
   await rpc("list");
 }
 
 $("model").onchange = () => {
   const [provider, model] = $("model").value ? JSON.parse($("model").value) : ["", ""];
   rpc("save_model", { provider, model });
+};
+$("propose").onclick = () => {
+  const [module, file] = JSON.parse($("script").value);
+  rpc("propose_fix", { module, file });
 };
 $("folder").onchange = () => rpc("list");
 $("analyse").onclick = () => rpc("analyse");

@@ -63,8 +63,9 @@ Module → host:
 
 - `tools` may be empty. Each entry becomes one Rig `DynamicTool`, unless it is
   `"deferred": true` (see §2.4).
-- A tool named like a built-in (`read`, `write`, `edit`, `bash`) replaces it for every chat, so a
-  module can swap any default tool, unless the tool is deferred.
+- A tool named like a `basic` one (`read`, `write`, `edit`, `bash`) replaces it for every chat,
+  unless the tool is deferred.
+- A tool with `"workspace": true` is offered only in a chat that has a folder.
 - `instructions` is optional: `{"mode":"append"|"replace","text":"..."}` (`append` by default; blank text is
   ignored). `append` adds `text` after the agent's instructions, in folder order. `replace` puts
   `text` in place of the default instructions, the first module to ask winning; a chat that has
@@ -167,7 +168,7 @@ Module → host, exactly one of:
 Rules:
 
 - `error` becomes a tool error the model can read and retry.
-- Result text is capped by the same budget as built-in tools (`50 KB`, `2000` lines).
+- Keep results small: `basic` caps its own at `50 KB` and `2000` lines.
 - A call gets `10` seconds unless the module declared a `timeout` in `init` (§2.1).
 - At most one call is in flight per module at a time. Others wait their turn, for as long
   as the module's tool timeout, then fail with `module is busy`.
@@ -180,7 +181,7 @@ A tool declared with `"deferred": true` (a field next to `name`, `description`,
 `parameters`) is **not shown to the model up front**. For modules with many tools,
 such as an MCP bridge, this keeps the prompt small.
 
-- When at least one deferred tool exists, the core registers two small built-in tools
+- When at least one deferred tool exists, the core registers two small tools of its own
   (none otherwise):
   - `tool_search(query)` returns the deferred tools whose name or description contain
     every word of `query` (case-insensitive, up to 10) as a JSON array of
@@ -195,7 +196,7 @@ such as an MCP bridge, this keeps the prompt small.
   carry the **inner** tool name and args, so a guard sees the real tool. `block`
   stops it; `modify` of `args` changes the inner args. The chat transcript also
   records the inner name and args.
-- A module tool replaces a built-in of the same name only when it is not deferred;
+- A module tool replaces a `basic` one of the same name only when it is not deferred;
   deferred tools are reachable only through `use_tool`.
 
 ### 2.5 Pages
@@ -486,7 +487,50 @@ The first version of a self-improving loop, with the person as the test step. Pr
   enforcement. Review is by the same API an agent with `bash` can reach, so approval is not a
   security boundary: the agent could approve a rule or edit `state.json`.
 
-## 11. Out of scope
+## 11. Improve and Lua tools
+
+On the Improve page, a script of a Lua module can be picked for review. A child chat with
+no tools reads the script and the logged turns that called it, and may propose a whole new
+file. The page shows the difference. **Run checks** and **Apply** both run the proposed
+code (its examples include shell commands), so each asks first; read the diff before
+either. Improve itself never applies a change.
+
+## 12. Lua modules
+
+A folder with `module.lua` is run by zro itself. Every call gets a fresh interpreter, so
+calls run side by side, an edit applies to the next call, and nothing is kept between
+calls. `module.lua` returns a table:
+
+```lua
+return {
+  name = "hello",
+  tools = {{
+    name = "greet", description = "Say hello.",
+    run = function(args, context) return "Hello, " .. (args.name or "world") end,
+  }},
+}
+```
+
+`name`, `hooks`, `pages`, `timeout`, `instructions` and each tool's `name`, `description`,
+`parameters`, `deferred`, `workspace` mean what they do in `init`. Optional functions:
+`tool(name, args, context)` for tools without `run`, `event(event, payload, context)`
+returning `{action=...}`, and `rpc(payload)`. `error("text", 0)` is the tool error.
+
+Only the `string`, `table`, `math`, `utf8` and `coroutine` libraries are there, plus `zro`:
+`read(path)`, `read_lines(path, first, limit)`, `write(path, content)` (all kept to the
+chat's folder), `exec(command, timeout_ms)` → `{status, stdout, stderr}` (a shell, so as
+powerful as one), `include(file)` (a file of this module), `cap_head`, `cap_tail`,
+`windows`.
+
+**Changing scripts.** `tests.lua` returns examples (`tool`, `args`, `files`, `result` or
+`error`, `after`) that a change must pass; it cannot be changed through the app. A change
+is swapped in with one rename and the old file kept in `.history/`. `basic` also keeps the
+shipped copy in `.pristine/`: a script that will not load is read from there, and
+Settings → Modules restores it. An upgrade replaces only the files you have not edited.
+The agent has a shell and can reach these files and the app's API, so none of this is a
+security boundary against it.
+
+## 13. Out of scope
 
 - HTTP routes of a module's own (pages are static files; they call the app's API).
 - Binary protocols, streaming partial tool output.

@@ -45,11 +45,24 @@ pub struct Rule {
     pub status: Status,
 }
 
+/// A proposed new version of a script, waiting for the person.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Fix {
+    pub id: u64,
+    pub module: String,
+    pub file: String,
+    /// The script the proposal was written against.
+    pub before: String,
+    pub after: String,
+    pub why: String,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
     pub turns: Vec<Turn>,
     pub rules: Vec<Rule>,
+    pub fixes: Vec<Fix>,
     /// What reviews run on; the reviewed chat's own model when empty.
     pub model: String,
     pub provider: String,
@@ -126,6 +139,14 @@ impl State {
         self.next_id += 1;
         self.rules.push(Rule { id: self.next_id, workspace: workspace.into(), text, why: head(why.trim(), 500), status: Status::Proposed });
         true
+    }
+
+    /// Keeps one waiting proposal per script, the newest.
+    pub fn propose_fix(&mut self, mut fix: Fix) {
+        self.next_id += 1;
+        fix.id = self.next_id;
+        self.fixes.retain(|other| (&other.module, &other.file) != (&fix.module, &fix.file));
+        self.fixes.push(fix);
     }
 
     /// The person's decision on a rule, possibly with their own wording.

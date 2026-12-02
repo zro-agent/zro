@@ -30,20 +30,21 @@ impl Workspace {
     /// Resolves a model-supplied path inside the root, refusing anything that escapes it.
     pub fn resolve(&self, relative: &str) -> Result<PathBuf> {
         let candidate = self.root.join(relative);
-        // Canonicalise the parent so symlinks are followed before the containment check.
-        let checked = match std::fs::canonicalize(&candidate) {
-            Ok(path) => path,
-            Err(_) => {
-                let parent = candidate
-                    .parent()
-                    .and_then(|parent| std::fs::canonicalize(parent).ok())
-                    .ok_or_else(|| anyhow!("path does not exist: {relative}"))?;
-                parent.join(
-                    candidate
-                        .file_name()
-                        .ok_or_else(|| anyhow!("invalid path: {relative}"))?,
-                )
+        // Canonicalise what exists, so symlinks are followed before the containment check.
+        // What does not exist yet may only be plain names under it.
+        let mut existing = candidate.as_path();
+        let mut missing = Vec::new();
+        let checked = loop {
+            if let Ok(real) = std::fs::canonicalize(existing) {
+                break missing.iter().rev().fold(real, |path, name| path.join(name));
             }
+            // A link to nowhere would be followed by a write, wherever it points.
+            if existing.is_symlink() {
+                bail!("path is a broken link: {relative}");
+            }
+            let name = existing.file_name().ok_or_else(|| anyhow!("invalid path: {relative}"))?;
+            missing.push(name.to_os_string());
+            existing = existing.parent().ok_or_else(|| anyhow!("path does not exist: {relative}"))?;
         };
         if !checked.starts_with(&self.root) {
             bail!("path is outside the workspace: {relative}");

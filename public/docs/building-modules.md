@@ -17,7 +17,7 @@ A module can do six things:
 | **Add a static page** | `pages` in the `init` reply, files in `web/` | Show a small UI in the chat sidebar that can call the app's API |
 | **Answer its page** | handle `{"type":"rpc"}` | Let the page read and write the module's own state (section 5.8) |
 
-A module can also **replace a built-in tool** (`read`, `write`, `edit`, `bash`) by declaring a (non-deferred) tool with the same name, and can **defer** its tools (section 5.6) so a large set does not fill the prompt.
+For something small, a Lua module needs nothing installed (`modules.md` §12). A module can also **replace a `basic` tool** (`read`, `write`, `edit`, `bash`) by declaring a (non-deferred) tool with the same name, and can **defer** its tools (section 5.6) so a large set does not fill the prompt.
 
 A module cannot: add HTTP routes of its own or add model providers. It receives no chat history in messages, but it can read it, and start chats, through the app's own API (section 5.9). Its pages are static files, but they can call that API (section 5.7) and the module itself through `rpc` (section 5.8). Do not try the rest. If you need those, say so rather than faking it.
 
@@ -259,9 +259,9 @@ else:
     reply = {"action": "modify", "payload": {"message": text + "\n\n(Answer briefly.)"}}
 ```
 
-### 5.4 Replace a built-in tool
+### 5.4 Replace a `basic` tool
 
-Declare a tool whose `name` is `read`, `write`, `edit` or `bash`, with the same parameters the model expects, and answer `tool` messages for it. The module tool replaces the built-in everywhere. A deferred tool never replaces a built-in. Do this only when asked: you take over the built-in's safety (workspace confinement, size caps, timeouts).
+To change `read`, `write`, `edit` or `bash`, usually edit its Lua file in `~/.zroagent/modules/basic/` (`modules.md` §12). A module of your own can also declare a tool with the same name, with the same parameters; it then replaces the `basic` one everywhere. A deferred tool never replaces one. You take over its safety (workspace confinement, size caps, timeouts).
 
 ### 5.5 Do something after every reply (Python)
 

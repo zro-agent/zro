@@ -30,7 +30,7 @@ flowchart TB
             CM["chat.rs<br/>ChatManager"]
             CS["chat.rs<br/>ChatSession"]
             AG["agent/mod.rs<br/>MainAgent"]
-            TS["tools/mod.rs<br/>ToolSet"]
+            TS["lua.rs<br/>Lua modules"]
             EXT["modules.rs<br/>module processes · tools · hook"]
         end
 
@@ -221,18 +221,13 @@ to real pairs when a provider starts needing them.
 
 ```mermaid
 flowchart TD
-    AG[MainAgent] -->|ToolSet::tools| TS
-    TS --> B1[read]
-    TS --> B2[write]
-    TS --> B3[edit]
-    TS --> B4[bash]
-    TS -->|module tools| X[modules.rs]
-    X -->|deferred: tool_search · use_tool| DT[(deferred module tools)]
-
-    B1 --> R[Workspace::resolve]
-    B2 --> R
-    B3 --> R
-    B4 -->|cwd| R
+    AG[MainAgent] -->|agent::tools| EXT[modules.rs]
+    EXT --> L[lua.rs: fresh interpreter per call]
+    EXT --> P[module processes]
+    EXT -->|deferred: tool_search · use_tool| DT[(deferred module tools)]
+    L --> S[basic: read · bash · edit · write]
+    S -->|zro.read · zro.write| R[Workspace::resolve]
+    S -->|zro.exec| C[shell in the chat's folder]
     R -->|canonical path must start with root| OK[(allowed)]
     R -->|.. or symlink escape| NO[(rejected)]
 ```
@@ -242,10 +237,9 @@ flowchart TD
   session, so chats in different folders can run side by side.
 - `Workspace::resolve` is the only way a tool reaches a path; it canonicalises and
   refuses anything outside the root, symlinks included.
-- Output is capped (50 KB / 2000 lines), `bash` is killed on drop and times out (120s).
-- The tool list reaches `AgentBuilder` through one call, so a new tool source
-  needs no change in `agent.rs`.
-- A module tool replaces a built-in of the same name, unless it is **deferred**. Deferred
+- `basic` caps output (50 KB / 2000 lines); `bash` times out (120s by default) and is
+  killed with what it started.
+- A module tool replaces a `basic` one of the same name, unless it is **deferred**. Deferred
   tools are hidden from the model; when any exist the core adds `tool_search` and
   `use_tool`, and the model finds and runs them through those. The agent's hook and the
   chat's tool records unwrap a `use_tool` call to the inner tool name and args.
@@ -273,12 +267,15 @@ flowchart TD
 | `/api/workspace` | GET | `list_workspace` | folder browser, one level |
 | `/api/workspaces` | GET · POST · DELETE | saved folders | `AppConfig.workspaces` |
 | `/api/workspaces/default` | PUT | folder new chats start in | `AppConfig.workspace` |
-| `/api/tools` | GET | `get_tools` | every tool: `[{name, description, source, deferred}]`, `source` is `built-in` or the module's name; the settings Modules tab shows them with a deferred label |
+| `/api/tools` | GET | `get_tools` | every tool: `[{name, description, source, deferred}]`, `source` is `built-in` (the two search tools) or the module's name; the settings Modules tab shows them with a deferred label |
 | `/api/modules` | GET | `get_modules` | loaded modules, their pages `{title, path, url}` + tool names |
 | `/modules/:name/*path` | GET | module pages | read-only files from the module's `web/` folder, `no-cache`, same guard |
 | `/api/modules` | POST | `reload_modules` | reload modules, rebuild idle agents |
 | `/api/sessions/:id/compact` | POST | `compact_session` | replaces the chat's history with a summary the model writes; `200 {used, window}`, `400` while a turn runs. A chat also does this itself before a turn once it holds 80% of the window; the turn stream then carries `compacted`, and `usage` after each turn |
 | `/api/sessions/:id/tools/:name` | POST | `run_tool` | runs one tool in a chat outside a turn (a module's script); the chat's tool list and the hooks apply; `200 {result}` or `400` with the reason |
+| `/api/modules/:name/scripts` | GET | `get_scripts` | a Lua module's scripts: `[{file, content, changed, versions}]` |
+| `/api/modules/:name/scripts/:file` | POST | `change_script` | `{content, apply}` → `{failures, applied}`; runs the new code |
+| `/api/modules/:name/scripts/:file/restore` | POST | `restore_script` | `{version}`: `pristine` or one of `versions` |
 | `/api/modules/:name/rpc` | POST | `module_rpc` | a module page's request, sent to that module as an `rpc` message; `200` with its `result`, `400` with its `error`; same guard |
 | `/api/models` | GET · POST | models of a saved provider (`?provider=`) / of unsaved form values | provider |
 

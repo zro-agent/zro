@@ -15,6 +15,13 @@ const zroApi = (() => {
   const api = {
     sessions: () => request("/api/sessions"),
     messages: (id) => request(`/api/messages?session_id=${encodeURIComponent(id)}`),
+    // A Lua module's scripts: [{file, content, changed, versions}]; 404 for other modules.
+    scripts: (module) => request(`/api/modules/${encodeURIComponent(module)}/scripts`),
+    restoreScript: (module, file, version) =>
+      request(`/api/modules/${encodeURIComponent(module)}/scripts/${encodeURIComponent(file)}/restore`, {
+        method: "POST",
+        body: JSON.stringify({ version }),
+      }),
     // Replaces the chat's history with a model-written summary; returns {used, window} in tokens.
     compact: (id) => request(`/api/sessions/${id}/compact`, { method: "POST" }),
     newSession: () => request("/api/session", { method: "POST", body: "{}" }),

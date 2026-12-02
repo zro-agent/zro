@@ -714,7 +714,34 @@ const zroSettings = (() => {
       own.className = "list";
       fillList(own, toolList.filter((tool) => tool.source === module.name).map(toolRow), "No tools");
       item.append(head, own);
+      if (module.lua) item.append(scriptList(module.name));
       return item;
+    }
+
+    // A Lua module's files, with the way back from a change. It needs no agent tool to work.
+    function scriptList(module) {
+      const list = document.createElement("ul");
+      list.className = "list";
+      const restore = async (file, version) => {
+        if (!window.confirm(`Restore ${file}? The current version is kept in its history.`)) return;
+        await attempt(moduleBlock, async () => {
+          await api.restoreScript(module, file, version);
+          await loadTools();
+          say(moduleBlock, `Restored ${file}.`);
+        });
+      };
+      void attempt(moduleBlock, async () => {
+        const scripts = await api.scripts(module);
+        list.replaceChildren(
+          ...scripts.map((script) => {
+            const extras = script.changed ? [badge("changed", "Differs from the copy that shipped.")] : [];
+            if (script.changed) extras.push(actionButton("Restore shipped", () => restore(script.file, "pristine")));
+            if (script.versions.length) extras.push(actionButton("Undo last change", () => restore(script.file, script.versions[0])));
+            return row(script.file, "", extras);
+          }),
+        );
+      });
+      return list;
     }
 
     function showTools(toolList, loaded) {
