@@ -1,6 +1,6 @@
 /* Graphite and silver, set in JetBrains Mono. Dark is the default; the light set applies when
    the page is set to light, or when the system is light and the page is left on auto.
-   Plugin pages link this file too. */
+   Module pages link this file too. */
 @font-face {
   font-family: "JetBrains Mono";
   font-weight: 400;
@@ -22,7 +22,33 @@
   src: url("/assets/fonts/JetBrainsMono-Bold.woff2") format("woff2");
 }
 
+/* The one scale. Spacing, type and corners come from here, in the app and in module pages;
+   a test refuses raw pixel values for them. */
 :root {
+  --space-0: 2px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px; /* body */
+  --text-lg: 14px; /* reading text */
+  --text-xl: 16px; /* headings */
+  --text-2xl: 24px; /* the one display size */
+
+  --radius-s: 4px;
+  --radius-m: 8px;
+  --radius-l: 12px;
+  --radius-pill: 999px;
+
+  /* Buttons and inputs share one height; small ones sit inside rows and cards. */
+  --pad-control: var(--space-1) var(--space-3);
+  --pad-small: var(--space-0) var(--space-2);
+  --pad-card: var(--space-3);
+  --width-page: 720px;
+
   color-scheme: dark;
 
   --bg: #1b1b1c;

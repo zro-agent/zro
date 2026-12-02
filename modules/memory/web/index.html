@@ -7,34 +7,11 @@
 <link rel="icon" href="/assets/icons/zro.svg" type="image/svg+xml">
 <link rel="icon" href="/assets/icons/favicon.ico" sizes="any">
 <link rel="stylesheet" href="/assets/styles/theme.css">
+<link rel="stylesheet" href="/assets/styles/module.css">
 <script src="/assets/lib/theme.js"></script>
 <style>
-*, *::before, *::after { box-sizing: border-box; }
-html, body { margin: 0; min-height: 100%; }
-body { font: 13px/1.6 var(--font-ui); color: var(--text); background: var(--bg); overflow-wrap: anywhere; }
-[hidden] { display: none !important; }
-button, input, textarea, select { font: inherit; color: inherit; }
-button { background: var(--bg-input); border: 1px solid var(--line); border-radius: 8px; padding: 5px 12px; cursor: pointer; }
-button:hover { border-color: var(--accent-line); }
-button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-.primary { border-color: var(--signal); background: var(--signal); color: var(--signal-fg); }
-.danger:hover { border-color: var(--bad); color: var(--bad); }
-main { max-width: 760px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
-h1 { font-size: 16px; margin: 0; }
-h2 { font-size: 14px; margin: 12px 0 0; }
-p { margin: 0; }
-.dim { color: var(--text-dim); }
-.small { font-size: 12px; }
-.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.name { font-weight: 700; margin-right: auto; }
-.notice { border: 1px solid var(--bad); color: var(--bad); border-radius: 6px; padding: 8px 12px; }
-.card { border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--bg-raised); display: flex; flex-direction: column; gap: 6px; }
 .fact { white-space: pre-wrap; }
-label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--text-dim); }
-label.check { flex-direction: row; align-items: center; gap: 8px; }
-input:not([type="checkbox"]), textarea, select { background: var(--bg-input); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; width: 100%; font-size: 14px; }
-input[readonly] { opacity: 0.6; }
-textarea { resize: vertical; min-height: 4em; }
+.name { margin-right: auto; }
 </style>
 </head>
 <body>
@@ -53,14 +30,13 @@ textarea { resize: vertical; min-height: 4em; }
     <div class="row"><button type="submit" class="primary">Save</button><button type="button" id="cancel">Cancel</button></div>
   </form>
   <input id="filter" type="search" placeholder="Filter facts" aria-label="Filter facts">
-  <div id="facts" style="display:flex;flex-direction:column;gap:12px"></div>
+  <div id="facts" class="stack"></div>
   <p class="dim small">Forget stops a fact being used. Its text stays in the file as history; edit the file to erase it.</p>
 
   <h2>Learning</h2>
   <form id="settings" class="card" autocomplete="off">
     <label class="check"><input id="capture" type="checkbox"> Learn from finished turns (one extra model call each)</label>
-    <label>Model for learning (empty: the chat's own) <input id="model" spellcheck="false"></label>
-    <label>Provider id (empty: the chat's own) <input id="provider" spellcheck="false"></label>
+    <label>Model for learning <select id="model"></select></label>
     <div class="row"><button type="submit" class="primary">Save</button><span id="saved" class="small dim" role="status"></span></div>
   </form>
 </main>
@@ -78,7 +54,7 @@ async function request(url, options) {
 // Every action answers with the list as it now is. Returns whether it worked.
 async function rpc(action, more) {
   try {
-    const result = await request("/api/ext/memory/rpc", {
+    const result = await request("/api/modules/memory/rpc", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ action, workspace: $("folder").value, ...more }),
@@ -144,6 +120,40 @@ function closeForm() {
   $("form").hidden = true;
 }
 
+// An option's value carries the provider too: the same model name can exist at several.
+const choice = (provider, model) => (model || provider ? JSON.stringify([provider, model]) : "");
+
+// Every provider's models in one list, as the chat's picker offers them. The saved choice
+// stays selectable even when no list has it.
+async function loadModels(provider, model) {
+  const saved = choice(provider, model);
+  const select = $("model");
+  select.replaceChildren(new Option("The chat's own model", ""));
+  if (saved) select.add(new Option(model + (provider ? " (" + provider + ")" : ""), saved));
+  select.value = saved;
+  const providers = await request("/api/providers").catch(() => []);
+  const lists = await Promise.all(providers.map((p) =>
+    request("/api/models?provider=" + encodeURIComponent(p.id)).then((reply) => reply.models ?? [], () => [])));
+  providers.forEach((p, i) => {
+    // `shown_models` limits a list; a provider that lists nothing offers the typed names.
+    const names = lists[i].length
+      ? lists[i].filter((m) => !Array.isArray(p.shown_models) || p.shown_models.includes(m))
+      : (p.shown_models ?? []);
+    if (!names.length) return;
+    const group = document.createElement("optgroup");
+    group.label = p.name;
+    for (const name of names) {
+      const value = choice(p.id, name);
+      // Listed where it belongs, so the stand-in above is not needed.
+      if (value === saved) [...select.options].find((o) => o.value === value)?.remove();
+      group.append(new Option(name, value));
+    }
+    const chosen = select.value;
+    select.append(group);
+    select.value = chosen || saved;
+  });
+}
+
 async function start() {
   try {
     const saved = await request("/api/workspaces");
@@ -155,8 +165,7 @@ async function start() {
   const result = await rpc("list");
   if (!result) return;
   $("capture").checked = result.config.capture;
-  $("model").value = result.config.model;
-  $("provider").value = result.config.provider;
+  await loadModels(result.config.provider, result.config.model);
 }
 
 $("folder").onchange = () => { closeForm(); rpc("list"); };
@@ -169,7 +178,8 @@ $("form").onsubmit = async (event) => {
 };
 $("settings").onsubmit = async (event) => {
   event.preventDefault();
-  const config = { capture: $("capture").checked, model: $("model").value.trim(), provider: $("provider").value.trim() };
+  const [provider, model] = $("model").value ? JSON.parse($("model").value) : ["", ""];
+  const config = { capture: $("capture").checked, model, provider };
   $("saved").textContent = (await rpc("save_config", { config })) ? "Saved." : "";
 };
 // Learning happens in the background, so look again on coming back to the page.

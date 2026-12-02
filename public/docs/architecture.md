@@ -2,7 +2,7 @@
 
 One binary, two ways to run it, one folder of state. This file is the map:
 what each layer owns, what crosses between them, and which way the arrows point.
-`core.md` states the requirements, `extensions.md` the plugin contract; this one
+`core.md` states the requirements, `modules.md` the module contract; this one
 describes the thing as it is built.
 
 ## 1. The whole picture
@@ -31,11 +31,11 @@ flowchart TB
             CS["chat.rs<br/>ChatSession"]
             AG["agent/mod.rs<br/>MainAgent"]
             TS["tools/mod.rs<br/>ToolSet"]
-            EXT["extensions.rs<br/>plugin processes · tools · hook"]
+            EXT["modules.rs<br/>module processes · tools · hook"]
         end
 
         MODEL["provider.rs<br/>OpenAI-compatible API"]
-        CHILD["child processes<br/>bash · plugins"]
+        CHILD["child processes<br/>bash · modules"]
     end
 
     MAIN --> MENU
@@ -140,7 +140,7 @@ sequenceDiagram
 
     Note over CM,AG: a spawned task, independent of any request
     CM->>T: user
-    CM->>CM: plugins: before_turn (may rewrite or refuse)
+    CM->>CM: modules: before_turn (may rewrite or refuse)
     CM->>AG: respond_stream(history, calls_tx)
     AG->>M: prompt + history, max_turns 64
     loop until the model stops
@@ -155,7 +155,7 @@ sequenceDiagram
     CM->>DB: append_turn(user, reply, calls)  one transaction
     CM->>T: error (if any), then done
     T-->>B: done
-    CM->>CM: plugins: after_turn
+    CM->>CM: modules: after_turn
 ```
 
 Facts worth holding on to:
@@ -171,7 +171,7 @@ Facts worth holding on to:
    draws the same thing the first client saw. The turn is saved and unlisted under one
    lock, so a reader sees it running *or* stored, never both and never neither.
 4. **Cancelling sets a flag** checked between fragments; the stream is dropped and the
-   turn is saved with the question only. Plugins that subscribed get `turn_cancelled` once
+   turn is saved with the question only. Modules that subscribed get `turn_cancelled` once
    (also when the chat is deleted mid-turn), without making the cancel request wait.
 5. **The agent is rebuilt, not kept.** Settings, model or folder changes build a
    fresh `MainAgent`; history is replayed from the store, so nothing is lost.
@@ -226,8 +226,8 @@ flowchart TD
     TS --> B2[write]
     TS --> B3[edit]
     TS --> B4[bash]
-    TS -->|plugin tools| X[extensions.rs]
-    X -->|deferred: tool_search · use_tool| DT[(deferred plugin tools)]
+    TS -->|module tools| X[modules.rs]
+    X -->|deferred: tool_search · use_tool| DT[(deferred module tools)]
 
     B1 --> R[Workspace::resolve]
     B2 --> R
@@ -245,7 +245,7 @@ flowchart TD
 - Output is capped (50 KB / 2000 lines), `bash` is killed on drop and times out (120s).
 - The tool list reaches `AgentBuilder` through one call, so a new tool source
   needs no change in `agent.rs`.
-- A plugin tool replaces a built-in of the same name, unless it is **deferred**. Deferred
+- A module tool replaces a built-in of the same name, unless it is **deferred**. Deferred
   tools are hidden from the model; when any exist the core adds `tool_search` and
   `use_tool`, and the model finds and runs them through those. The agent's hook and the
   chat's tool records unwrap a `use_tool` call to the inner tool name and args.
@@ -261,7 +261,7 @@ flowchart TD
 | `/api/messages` | GET | `get_messages` | `{messages, running, context: {used, window}}`; `used` is the provider's token count after the last turn (a 4-chars-a-token guess before one), `window` the model's context size |
 | `/api/chat` | POST | `chat_handler` | starts a turn (`provider`, `model` per request), `202` or `409` |
 | `/api/chat/stream` | GET | `chat_stream_handler` | follows the running turn, SSE; `204` if none |
-| `/api/chat/cancel` | POST | `chat_cancel_handler` | cancel flag; tells plugins `turn_cancelled` once |
+| `/api/chat/cancel` | POST | `chat_cancel_handler` | cancel flag; tells modules `turn_cancelled` once |
 | `/api/providers` | GET · POST | providers, keys masked, with `auth` and (sign-in kinds) `signed_in` / add one, optional `kind` | `AppConfig.providers` |
 | `/api/providers/:id` | PUT · DELETE | change (the kind never does) · remove (the last stays; a sign-in goes with it) | `AppConfig.providers` |
 | `/api/provider-kinds` | GET | every kind: `[{id, label, auth, base_url, base_url_required, base_url_default, can_list_models, hint}]` | `provider::KINDS` |
@@ -273,13 +273,13 @@ flowchart TD
 | `/api/workspace` | GET | `list_workspace` | folder browser, one level |
 | `/api/workspaces` | GET · POST · DELETE | saved folders | `AppConfig.workspaces` |
 | `/api/workspaces/default` | PUT | folder new chats start in | `AppConfig.workspace` |
-| `/api/tools` | GET | `get_tools` | every tool: `[{name, description, source, deferred}]`, `source` is `built-in` or the plugin's name; the settings Tools tab shows them with a deferred label |
-| `/api/extensions` | GET | `get_extensions` | loaded plugins, their pages `{title, path, url}` + tool names |
-| `/ext/:plugin/*path` | GET | plugin pages | read-only files from the plugin's `web/` folder, `no-cache`, same guard |
-| `/api/extensions` | POST | `reload_extensions` | reload plugins, rebuild idle agents |
+| `/api/tools` | GET | `get_tools` | every tool: `[{name, description, source, deferred}]`, `source` is `built-in` or the module's name; the settings Modules tab shows them with a deferred label |
+| `/api/modules` | GET | `get_modules` | loaded modules, their pages `{title, path, url}` + tool names |
+| `/modules/:name/*path` | GET | module pages | read-only files from the module's `web/` folder, `no-cache`, same guard |
+| `/api/modules` | POST | `reload_modules` | reload modules, rebuild idle agents |
 | `/api/sessions/:id/compact` | POST | `compact_session` | replaces the chat's history with a summary the model writes; `200 {used, window}`, `400` while a turn runs. A chat also does this itself before a turn once it holds 80% of the window; the turn stream then carries `compacted`, and `usage` after each turn |
-| `/api/sessions/:id/tools/:name` | POST | `run_tool` | runs one tool in a chat outside a turn (a plugin's script); the chat's tool list and the hooks apply; `200 {result}` or `400` with the reason |
-| `/api/ext/:plugin/rpc` | POST | `plugin_rpc` | a plugin page's request, sent to that plugin as an `rpc` message; `200` with its `result`, `400` with its `error`; same guard |
+| `/api/sessions/:id/tools/:name` | POST | `run_tool` | runs one tool in a chat outside a turn (a module's script); the chat's tool list and the hooks apply; `200 {result}` or `400` with the reason |
+| `/api/modules/:name/rpc` | POST | `module_rpc` | a module page's request, sent to that module as an `rpc` message; `200` with its `result`, `400` with its `error`; same guard |
 | `/api/models` | GET · POST | models of a saved provider (`?provider=`) / of unsaved form values | provider |
 
 **Provider kinds.** `provider::KINDS` is the registry: each kind names a rig-core vendor
@@ -300,35 +300,36 @@ per view. No bundler, no build step. Release builds embed these files in the bin
 (`web/page.rs`), so zrocore runs from any folder; debug builds read them from disk, so
 a CSS or fragment change shows on refresh. Rust changes need a rebuild and a daemon restart.
 
-**Plugin pages.** A plugin may declare pages in `init`; the sidebar lists them and shows
-one in an iframe on `/ext/<plugin>/<path>`. They are static files and run in the app's own
+**Module pages.** A module may declare pages in `init`; the sidebar lists them and shows
+one in an iframe on `/modules/<module>/<path>`. They are static files and run in the app's own
 origin, so they have the same access as the app, including the API that starts turns:
-a plugin needs the same trust as any installed plugin. A page reaches its own plugin
-through `rpc` (`extensions.md` §2.6); the model and the hooks never see it.
+a module needs the same trust as any installed module. A page reaches its own module
+through `rpc` (`modules.md` §2.6); the model and the hooks never see it.
 
-**Chat context and the API for plugins.** Every `tool` and `event` message carries a
+**Chat context and the API for modules.** Every `tool` and `event` message carries a
 `context` (`session_id`, `workspace`, `model`, `provider`, `parent`), built per chat when its
-agent is rebuilt (`Extensions::for_session`); `init` and `rpc` have none. Each plugin process
-also gets `ZRO_API_URL` (`http://127.0.0.1:<port>`, `PORT` or 20099), so a plugin can call the
+agent is rebuilt (`Modules::for_session`); `init` and `rpc` have none. Each module process
+also gets `ZRO_API_URL` (`http://127.0.0.1:<port>`, `PORT` or 20099), so a module can call the
 routes above (same guard; a client without an `Origin` header and a local `Host` passes) with
-the trust of a plugin page. `extensions.md` §2.7.
+the trust of a module page. `modules.md` §2.7.
 
 **Per-chat overrides.** `POST /api/session` can give a chat its own instructions, tool
 allow/deny list, `hidden` flag and `parent`. They live in the `sessions` table (columns
 `instructions`, `tools`, `hidden`, `parent`, added once to older databases like `provider`),
 survive restarts, and apply on top of the global agent settings every turn; the tool list also
-filters `tool_search` / `use_tool`. `extensions.md` §2.8.
+filters `tool_search` / `use_tool`. `modules.md` §2.8.
 
-**Bundled plugin.** At startup `build_app` calls `backend/bundled.rs`, which installs the
-MCP client, Subagents and Memory plugins into `~/.zroagent/extensions/{mcp,subagent,memory}/`
-before plugins load: it refreshes each page and writes
-the program (`zro-mcp`, `zro-subagent`, `zro-memory`) as the `plugin` file (each its own crate under
+**Bundled module.** At startup `build_app` calls `backend/bundled.rs`, which installs the
+MCP client, Subagents, Memory and Improve modules into
+`~/.zroagent/modules/{mcp,subagent,memory,improve}/`
+before modules load: it refreshes each page and writes
+the program (`zro-mcp`, `zro-subagent`, `zro-memory`, `zro-improve`) as the `module` file (each its own crate under
 `modules/`; `build.rs`
 compiles them separately and zrocore embeds the programs and their `web/` folders, so the
 core never links their code). No MCP servers are configured by default; the user adds them.
-MCP therefore lives only in its plugin, outside the core process, and subagents are
-ordinary hidden chats driven through the app's own HTTP API. Details in `extensions.md` §7
-§8 and §9 (Memory).
+MCP therefore lives only in its module, outside the core process, and subagents are
+ordinary hidden chats driven through the app's own HTTP API. Details in `modules.md` §7
+§8, §9 (Memory) and §10 (Improve).
 
 **Who may call the API.** The agent runs shell commands, so `web/guard.rs` rejects any
 request whose `Host` is not this machine (`localhost`, `127.0.0.1`, `[::1]`, or a
@@ -367,7 +368,7 @@ calls together.
 | Model loop | `max_turns(64)` stops it |
 | `bash` hangs | 120s timeout, process killed |
 | Tool writes outside root | Refused by `Workspace::resolve` |
-| Extension folder broken | Skipped and logged at startup |
+| Module folder broken | Skipped and logged at startup |
 | Cancel mid-stream | Stream dropped, question saved, no reply row |
 | Client refreshes or drops mid-turn | Turn keeps running and is saved; the page follows it again from the log |
 | Second message while a turn runs | `409`; the page shows the running turn instead |
@@ -376,12 +377,12 @@ calls together.
 
 ## 9. What is not built yet
 
-Kept here so the map stays honest; `core.md` §4 and `extensions.md` hold the
+Kept here so the map stays honest; `core.md` §4 and `modules.md` hold the
 requirements these answer to.
 
 | Gap | Where it lands |
 |---|---|
 | Real `ToolUse` / `ToolResult` replay (calls are replayed as text today) | `chat.rs` history |
-| A plugin timing out mid-call is not retried until reload | `extensions.rs` |
-| No `bun` on this machine, so `plugin.ts` folders are skipped here | install bun |
-| Plugin code is not sandboxed beyond the timeout (30s `init`, 10s events, 10s tool calls unless the plugin declares up to 300s) | `extensions.rs` |
+| A module timing out mid-call is not retried until reload | `modules.rs` |
+| No `bun` on this machine, so `module.ts` folders are skipped here | install bun |
+| Module code is not sandboxed beyond the timeout (30s `init`, 10s events, 10s tool calls unless the module declares up to 300s) | `modules.rs` |

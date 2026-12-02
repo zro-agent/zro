@@ -6,7 +6,7 @@ use crate::backend::workspace::Workspace;
 use crate::backend::{
     agent::{AgentSettings, ToolFilter, validate_agent_settings},
     chat::{ContextUsage, SessionFilter, SessionOptions},
-    extensions::{TOOL_SEARCH, TOOL_SEARCH_ABOUT, USE_TOOL, USE_TOOL_ABOUT},
+    modules::{TOOL_SEARCH, TOOL_SEARCH_ABOUT, USE_TOOL, USE_TOOL_ABOUT},
     store::ChatMessage,
     turn::Busy,
 };
@@ -146,58 +146,58 @@ pub(super) async fn list_workspace(
 pub(super) struct ToolScope {
     name: String,
     description: String,
-    /// "built-in", or the name of the plugin that declared it.
+    /// "built-in", or the name of the module that declared it.
     source: String,
     /// The model finds it with `tool_search` instead of seeing it up front.
     deferred: bool,
 }
 
-/// Every tool agents can use: the built-ins, the two that find deferred tools, then each plugin's.
+/// Every tool agents can use: the built-ins, the two that find deferred tools, then each module's.
 pub(super) async fn get_tools(State(state): State<AppState>) -> Json<Vec<ToolScope>> {
-    let plugin_tools = state.chat_manager.extensions().await.declared();
+    let module_tools = state.chat_manager.modules().await.declared();
     let built_in = crate::backend::tools::ToolSet::specs()
         .into_iter()
-        // A plugin tool of the same name replaces the built-in, so list only the one that runs.
-        .filter(|spec| !plugin_tools.iter().any(|(_, tool)| !tool.deferred && tool.name == spec.name))
+        // A module tool of the same name replaces the built-in, so list only the one that runs.
+        .filter(|spec| !module_tools.iter().any(|(_, tool)| !tool.deferred && tool.name == spec.name))
         .map(|spec| ToolScope {
             name: spec.name.to_string(),
             description: spec.description.to_string(),
             source: "built-in".to_string(),
             deferred: false,
         });
-    // These two stand in for deferred tools and only reach the model while a plugin has some.
+    // These two stand in for deferred tools and only reach the model while a module has some.
     let search = [(TOOL_SEARCH, TOOL_SEARCH_ABOUT), (USE_TOOL, USE_TOOL_ABOUT)].map(|(name, about)| ToolScope {
         name: name.to_string(),
         description: about.to_string(),
         source: "built-in".to_string(),
         deferred: false,
     });
-    let from_plugins = plugin_tools.iter().map(|(plugin, tool)| ToolScope {
+    let from_modules = module_tools.iter().map(|(module, tool)| ToolScope {
         name: tool.name.clone(),
         description: tool.description.clone(),
-        source: plugin.clone(),
+        source: module.clone(),
         deferred: tool.deferred,
     });
-    Json(built_in.chain(search).chain(from_plugins).collect())
+    Json(built_in.chain(search).chain(from_modules).collect())
 }
 
-/// The plugins loaded right now, with their tools and pages.
-pub(super) async fn get_extensions(
+/// The modules loaded right now, with their tools and pages.
+pub(super) async fn get_modules(
     State(state): State<AppState>,
-) -> Json<crate::backend::extensions::PluginList> {
-    let extensions = state.chat_manager.extensions().await;
-    Json(crate::backend::extensions::PluginList::of(&extensions))
+) -> Json<crate::backend::modules::ModuleList> {
+    let modules = state.chat_manager.modules().await;
+    Json(crate::backend::modules::ModuleList::of(&modules))
 }
 
-/// `/reload`: starts the plugin folders again and rebuilds every idle agent.
+/// `/reload`: starts the module folders again and rebuilds every idle agent.
 /// History is untouched; a chat mid-turn keeps its agent until that turn ends.
-pub(super) async fn reload_extensions(
+pub(super) async fn reload_modules(
     State(state): State<AppState>,
-) -> Json<crate::backend::extensions::PluginList> {
-    state.chat_manager.load_extensions().await;
-    let extensions = state.chat_manager.extensions().await;
-    tracing::info!(plugins = ?extensions.names(), "Extensions reloaded");
-    Json(crate::backend::extensions::PluginList::of(&extensions))
+) -> Json<crate::backend::modules::ModuleList> {
+    state.chat_manager.load_modules().await;
+    let modules = state.chat_manager.modules().await;
+    tracing::info!(modules = ?modules.names(), "Modules reloaded");
+    Json(crate::backend::modules::ModuleList::of(&modules))
 }
 
 /// What the settings page resets to; the defaults live in Rust only.
@@ -342,7 +342,7 @@ pub(super) struct CreateSessionRequest {
     instructions: Option<String>,
     /// `{"allow": [names]}` or `{"deny": [names]}`: the tools this chat may use.
     tools: Option<ToolFilter>,
-    /// Keep the chat out of the normal list (for chats a plugin makes).
+    /// Keep the chat out of the normal list (for chats a module makes).
     hidden: Option<bool>,
     /// The chat that starts this one; it must exist.
     parent: Option<String>,
@@ -751,21 +751,21 @@ fn save_providers(
     Ok(providers_of(config))
 }
 
-/// A plugin's page talks to its plugin here. The body is passed on untouched and the
-/// plugin's answer comes back as JSON; a plugin error is shown to the page as text.
-pub(super) async fn plugin_rpc(
+/// A module's page talks to its module here. The body is passed on untouched and the
+/// module's answer comes back as JSON; a module error is shown to the page as text.
+pub(super) async fn module_rpc(
     State(state): State<AppState>,
-    UrlPath(plugin): UrlPath<String>,
+    UrlPath(module): UrlPath<String>,
     Json(payload): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let extensions = state.chat_manager.extensions().await;
-    match extensions.rpc(&plugin, payload).await {
+    let modules = state.chat_manager.modules().await;
+    match modules.rpc(&module, payload).await {
         Ok(result) => Ok(Json(result)),
         Err(error) => Err((StatusCode::BAD_REQUEST, error.to_string())),
     }
 }
 
-/// A plugin's script runs one tool in a chat: the body is the tool's arguments, the answer
+/// A module's script runs one tool in a chat: the body is the tool's arguments, the answer
 /// is `{"result": text}`, and a refusal or failure is `400` with the reason.
 pub(super) async fn run_tool(
     State(state): State<AppState>,

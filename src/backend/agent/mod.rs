@@ -29,7 +29,7 @@ use std::sync::{
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::backend::{
-    extensions::{Extensions, USE_TOOL},
+    modules::{Modules, USE_TOOL},
     tools::ToolSet,
     workspace::Workspace,
 };
@@ -60,7 +60,7 @@ pub enum HookDecision {
     Modify { args: Value },
 }
 
-/// One hook event, as the plugin layer sees it. The same struct covers both
+/// One hook event, as the module layer sees it. The same struct covers both
 /// moments; `result` is set only after a tool has answered.
 #[derive(Debug, Clone)]
 pub struct HookEvent {
@@ -69,20 +69,20 @@ pub struct HookEvent {
     pub result: Option<String>,
 }
 
-/// The hook Rig calls around every tool call. Built by the plugin layer and
-/// handed in as a closure, so this file never learns what a plugin is.
-pub struct ExtensionHook {
+/// The hook Rig calls around every tool call. Built by the module layer and
+/// handed in as a closure, so this file never learns what a module is.
+pub struct ModuleHook {
     decide: Arc<dyn Fn(HookEvent) -> BoxFuture<'static, HookDecision> + Send + Sync>,
 }
 
-impl ExtensionHook {
+impl ModuleHook {
     pub fn new(
         decide: Arc<dyn Fn(HookEvent) -> BoxFuture<'static, HookDecision> + Send + Sync>,
     ) -> Self {
         Self { decide }
     }
 
-    /// Asks the plugins before a tool runs, the way Rig will.
+    /// Asks the modules before a tool runs, the way Rig will.
     #[cfg(test)]
     pub async fn before(&self, tool: &str, args: String) -> HookDecision {
         (self.decide)(HookEvent {
@@ -94,20 +94,20 @@ impl ExtensionHook {
     }
 }
 
-impl AgentHook for ExtensionHook {
+impl AgentHook for ModuleHook {
     fn on_dispatch(
         &self,
         _context: &HookContext,
         event: DispatchEvent<'_>,
     ) -> impl Future<Output = DispatchAction> + WasmCompatSend {
-        // Only tool calls are a plugin's business; completions go straight through.
+        // Only tool calls are a module's business; completions go straight through.
         let call = tool_call(event.kind);
         let decide = self.decide.clone();
         async move {
             let Some((name, args)) = call else {
                 return DispatchAction::Proceed;
             };
-            // A `use_tool` call is shown to plugins as the tool it runs.
+            // A `use_tool` call is shown to modules as the tool it runs.
             let inner = unwrap_use_tool(&name, &args);
             let (seen, seen_args) = match &inner {
                 Some((tool, tool_args)) => (tool.clone(), tool_args.to_string()),
@@ -122,7 +122,7 @@ impl AgentHook for ExtensionHook {
             {
                 HookDecision::Allow => DispatchAction::Proceed,
                 HookDecision::Block { reason } => {
-                    tracing::info!(tool = %seen, %reason, "Plugin blocked a tool call");
+                    tracing::info!(tool = %seen, %reason, "Module blocked a tool call");
                     DispatchAction::Deny(ErrorReport::new(
                         ErrorKind::Tool(ToolErrorKind::PermissionDenied),
                         reason,
@@ -146,7 +146,7 @@ impl AgentHook for ExtensionHook {
         // Only a tool that actually answered can have its answer replaced.
         let answered = match (event.outcome, call) {
             (Ok(Answered::ToolResult { result }), Some((name, args))) => Some((
-                // Plugins see the tool a `use_tool` call ran, not the wrapper.
+                // Modules see the tool a `use_tool` call ran, not the wrapper.
                 unwrap_use_tool(&name, &args).map_or((name, args), |(tool, tool_args)| (tool, tool_args.to_string())),
                 result
                     .output()
@@ -240,7 +240,7 @@ You are zro, an agent that gets things done by reading, writing and editing file
 - Make the smallest change that solves the task.
 - Say plainly what you did and what you could not check.
 - Ask when a request is unclear or would destroy something.
-- To build a plugin, read public/docs/building-extensions.md in the zrocore project.";
+- To build a module, read public/docs/building-modules.md in the zrocore project.";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentSettings {
@@ -283,21 +283,21 @@ pub struct MainAgent {
 }
 
 impl MainAgent {
-    /// Same agent, plus whatever the plugins offer: their tools and their hook.
-    pub fn with_extensions(
+    /// Same agent, plus whatever the modules offer: their tools and their hook.
+    pub fn with_modules(
         model: impl Into<DynModel<Completion>>,
         settings: &AgentSettings,
         workspace: Option<&Workspace>,
         cancel: Arc<AtomicBool>,
-        extensions: &Extensions,
+        modules: &Modules,
     ) -> Self {
         let model = model.into();
         let mut builder = AgentBuilder::new(model.clone())
             .additional_params(serde_json::json!({"stream": false}));
-        for tool in tools(workspace, extensions) {
+        for tool in tools(workspace, modules) {
             builder = builder.dynamic_tool(tool);
         }
-        if let Some(hook) = extensions.hook() {
+        if let Some(hook) = modules.hook() {
             builder = builder.add_hook(hook);
         }
         let runtime = builder
@@ -391,26 +391,26 @@ async fn cancelled(flag: &AtomicBool) {
     }
 }
 
-/// Built-in tools when there is a folder to work in, plus the plugins' tools. A plugin
+/// Built-in tools when there is a folder to work in, plus the modules' tools. A module
 /// tool replaces a built-in of the same name, so any tool can be swapped out.
-pub(crate) fn tools(workspace: Option<&Workspace>, extensions: &Extensions) -> Vec<DynamicTool> {
+pub(crate) fn tools(workspace: Option<&Workspace>, modules: &Modules) -> Vec<DynamicTool> {
     let mut tools = workspace.map(|workspace| ToolSet::new(workspace).tools()).unwrap_or_default();
-    let plugin_tools = extensions.tools();
-    tools.retain(|tool| !plugin_tools.iter().any(|plugin| plugin.name() == tool.name()));
-    tools.extend(plugin_tools);
-    tools.extend(extensions.deferred_access());
+    let module_tools = modules.tools();
+    tools.retain(|tool| !module_tools.iter().any(|module| module.name() == tool.name()));
+    tools.extend(module_tools);
+    tools.extend(modules.deferred_access());
     // A chat's own allow/deny list applies to everything above, `tool_search` and `use_tool` too.
-    if let Some(filter) = extensions.tool_filter() {
+    if let Some(filter) = modules.tool_filter() {
         tools.retain(|tool| filter.permits(&tool.name().to_string()));
     }
     tools
 }
 
-/// Runs one tool outside a model turn, for a plugin's script. The chat's tool list and the
-/// plugins' hooks apply as they do to the model's own calls; a deferred tool is run the way
+/// Runs one tool outside a model turn, for a module's script. The chat's tool list and the
+/// modules' hooks apply as they do to the model's own calls; a deferred tool is run the way
 /// the model runs it, through `use_tool`.
-pub(crate) async fn run_tool(workspace: Option<&Workspace>, extensions: &Extensions, name: &str, mut args: Value) -> Result<String> {
-    let hook = extensions.hook();
+pub(crate) async fn run_tool(workspace: Option<&Workspace>, modules: &Modules, name: &str, mut args: Value) -> Result<String> {
+    let hook = modules.hook();
     if let Some(hook) = &hook {
         match (hook.decide)(HookEvent { tool: name.to_string(), args: args.to_string(), result: None }).await {
             HookDecision::Allow => {}
@@ -418,7 +418,7 @@ pub(crate) async fn run_tool(workspace: Option<&Workspace>, extensions: &Extensi
             HookDecision::Modify { args: patched } => args = patched,
         }
     }
-    let offered = tools(workspace, extensions);
+    let offered = tools(workspace, modules);
     let by_name = |wanted: &str| offered.iter().find(|tool| tool.name().to_string() == wanted).cloned();
     let (tool, args) = match by_name(name) {
         Some(tool) => (tool, args),
@@ -455,7 +455,7 @@ fn record(call: &ToolCall) -> ToolCallRecord {
 #[cfg(test)]
 mod tests {
     use super::{AgentSettings, MainAgent, validate_agent_settings};
-    use crate::backend::extensions::Extensions;
+    use crate::backend::modules::Modules;
     use futures::StreamExt;
     use rig_agent::test_utils::{MockCompletionModel, MockStreamEvent};
     use rig_core::completion::Message;
@@ -479,12 +479,12 @@ mod tests {
             MockStreamEvent::text("answer"),
             MockStreamEvent::final_response(rig_core::completion::Usage::default()),
         ]]);
-        let agent = MainAgent::with_extensions(
+        let agent = MainAgent::with_modules(
             model.clone(),
             &AgentSettings::default(),
             None,
             std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            &Extensions::none(),
+            &Modules::none(),
         );
         let messages = [
             Message::user("old question"),
@@ -533,13 +533,13 @@ mod tests {
 
     #[test]
     fn a_chats_tool_list_limits_what_the_model_is_offered() {
-        use crate::backend::extensions::SessionContext;
+        use crate::backend::modules::SessionContext;
         let dir = tempfile::tempdir().unwrap();
         let workspace = crate::backend::workspace::Workspace::open(dir.path().to_str().unwrap()).unwrap();
         let names = |filter: Option<super::ToolFilter>| {
-            let extensions = Extensions::none().for_session(&SessionContext::default(), filter);
+            let modules = Modules::none().for_session(&SessionContext::default(), filter);
             let mut names: Vec<String> =
-                super::tools(Some(&workspace), &extensions).iter().map(|tool| tool.name().to_string()).collect();
+                super::tools(Some(&workspace), &modules).iter().map(|tool| tool.name().to_string()).collect();
             names.sort();
             names
         };

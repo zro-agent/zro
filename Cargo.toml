@@ -3,11 +3,11 @@ name = "zrocore"
 version = "0.1.0"
 edition = "2024"
 
-# The bundled plugins (modules/mcp, modules/subagent, modules/memory) are their own crates. build.rs compiles
+# The bundled modules (modules/mcp, modules/subagent, modules/memory, modules/improve) are their own crates. build.rs compiles
 # them separately and zrocore embeds the results, so `cargo build` and `cargo run` need no
 # extra step.
 [workspace]
-members = ["modules/mcp", "modules/subagent", "modules/memory"]
+members = ["modules/mcp", "modules/subagent", "modules/memory", "modules/improve"]
 default-members = ["."]
 
 [dependencies]

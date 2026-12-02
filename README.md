@@ -5,7 +5,7 @@
 # zro
 
 **An AI agent with nothing to spare.**<br/>
-Four tools, one chat, one database file. Everything else is a plugin.
+Four tools, one chat, one database file. Everything else is a module.
 
 <sub>self-hosted · one binary · any OpenAI-compatible model · data stays in `~/.zroagent/`</sub>
 
@@ -18,7 +18,7 @@ Four tools, one chat, one database file. Everything else is a plugin.
                            │
               ┌────────────┼────────────┐
               ▼            ▼            ▼
-        read · write    bash        plugins
+        read · write    bash        modules
         · edit        (120 s cap)   (any language)
               └────────────┬────────────┘
                            ▼
@@ -48,10 +48,10 @@ Open <http://127.0.0.1:20099>, then:
 
 ## Extend it in twenty lines
 
-A plugin is a folder with one script that speaks JSON lines. This one adds a tool:
+A module is a folder with one script that speaks JSON lines. This one adds a tool:
 
 ```python
-# ~/.zroagent/extensions/hello/plugin.py
+# ~/.zroagent/modules/hello/module.py
 import json, sys
 
 for line in sys.stdin:
@@ -63,24 +63,25 @@ for line in sys.stdin:
     print(json.dumps(reply), flush=True)
 ```
 
-**Settings → Plugins → Reload**, and the model can call `greet`.
+**Settings → Modules → Reload**, and the model can call `greet`.
 
-A plugin can also:
+A module can also:
 
 - **add tools**, or **replace** a built-in by giving a tool the same name
 - **guard** every call: block `bash`, rewrite arguments, redact results
 - **shape the prompt**: rewrite a message, or append to or replace the agent's instructions
 - **serve pages** in the sidebar, and **run tools** in a chat through the app's own API
 
-[**Building extensions**](public/docs/building-extensions.md) has copy-paste examples for each.
+[**Building modules**](public/docs/building-modules.md) has copy-paste examples for each.
 
 ## Bundled
 
-All three build with `cargo build` and install themselves on start. They are ordinary plugins, so the core never links their code.
+All four build with `cargo build` and install themselves on start. They are ordinary modules, so the core never links their code.
 
 - **MCP** (`modules/mcp`): connect MCP servers, local commands or remote URLs with OAuth sign-in. Their tools show up to the model as deferred tools, found on demand.
 - **Subagents** (`modules/subagent`): `subagent_start`, `subagent_result`, `subagent_cancel`, `subagent_list`. Each subagent is a hidden child chat that works in parallel, with depth and parallelism limits and optional personas.
-- **Memory** (`modules/memory`): facts that last across chats, kept per folder in `.zro/memory.jsonl`. It adds the matching ones to each turn and learns new ones after it (its page lists, edits and forgets them), which costs **one extra model call per turn**; `{"capture": false}` in `~/.zroagent/extensions/memory/config.json` turns learning off.
+- **Memory** (`modules/memory`): facts that last across chats, kept per folder in `.zro/memory.jsonl`. It adds the matching ones to each turn and learns new ones after it (its page lists, edits and forgets them), which costs **one extra model call per turn**; `{"capture": false}` in `~/.zroagent/modules/memory/config.json` turns learning off.
+- **Improve** (`modules/improve`): logs how turns went and, when you ask on its page, proposes standing rules for a folder. Only the rules you approve are added to later turns.
 
 > An MCP server or a subagent runs with your permissions. Add only what you trust.
 
@@ -96,5 +97,5 @@ The agent runs shell commands, so zro answers only requests from this machine (o
 |---|---|
 | [Architecture](public/docs/architecture.md) | how the pieces fit, with diagrams |
 | [Core requirements](public/docs/core.md) | what the core promises |
-| [Extension protocol](public/docs/extensions.md) | the exact plugin contract |
-| [Building extensions](public/docs/building-extensions.md) | write a plugin, step by step |
+| [Module protocol](public/docs/modules.md) | the exact module contract |
+| [Building modules](public/docs/building-modules.md) | write a module, step by step |

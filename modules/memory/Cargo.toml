@@ -1,4 +1,4 @@
-# The bundled memory plugin: its own crate, like modules/mcp. build.rs compiles it
+# The bundled memory module: its own crate, like modules/mcp. build.rs compiles it
 # separately and zrocore embeds the program.
 [package]
 name = "zro-memory"

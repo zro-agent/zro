@@ -1,5 +1,5 @@
 use crate::backend::agent::{AgentSettings, MainAgent, ToolCallRecord, ToolFilter};
-use crate::backend::extensions::{Extensions, SessionContext};
+use crate::backend::modules::{Modules, SessionContext};
 use crate::backend::provider::ProviderConfig;
 use crate::backend::store::{ChatMessage, RESULT_ROLE, Store, StoredSession, TOOL_ROLE};
 use crate::backend::turn::{Busy, Turn};
@@ -40,7 +40,7 @@ pub struct SessionOptions {
     pub instructions: Option<String>,
     /// Which tools this chat may use.
     pub tools: Option<ToolFilter>,
-    /// Left out of the normal chat list (a chat a plugin made on someone's behalf).
+    /// Left out of the normal chat list (a chat a module made on someone's behalf).
     pub hidden: bool,
     /// The chat that started this one.
     pub parent: Option<String>,
@@ -123,12 +123,12 @@ impl ChatSession {
         store: Arc<Store>,
     ) -> Self {
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let agent = MainAgent::with_extensions(
+        let agent = MainAgent::with_modules(
             provider.model(&model_name),
             &settings,
             workspace.as_ref(),
             cancel.clone(),
-            &Extensions::none(),
+            &Modules::none(),
         );
         Self {
             id,
@@ -159,17 +159,17 @@ impl ChatSession {
         content: &str,
         context: Option<&str>,
         model_name: Option<&str>,
-        extensions: &Extensions,
+        modules: &Modules,
     ) -> Result<(
         WasmBoxedStream<'static, Result<String, String>>,
         UnboundedReceiver<ToolCallRecord>,
     )> {
-        self.select_model(model_name, extensions);
+        self.select_model(model_name, modules);
         self.cancel
             .store(false, std::sync::atomic::Ordering::Relaxed);
         let (calls, made) = tokio::sync::mpsc::unbounded_channel();
         let mut history = self.history(content);
-        // Plugins' context goes just ahead of the question, for this turn only: it is not saved.
+        // Modules' context goes just ahead of the question, for this turn only: it is not saved.
         if let Some(context) = context {
             history.insert(history.len() - 1, Message::from(UserContent::text(context.to_string())));
         }
@@ -228,12 +228,12 @@ impl ChatSession {
             bail!("there is nothing to compact");
         }
         self.cancel.store(false, std::sync::atomic::Ordering::Relaxed);
-        let agent = MainAgent::with_extensions(
+        let agent = MainAgent::with_modules(
             self.provider.model(&self.model_name),
             &self.effective_settings(),
             None,
             self.cancel.clone(),
-            &Extensions::none(),
+            &Modules::none(),
         );
         let (calls, _) = tokio::sync::mpsc::unbounded_channel();
         let mut deltas = agent.respond_stream(&self.history(COMPACT_PROMPT), calls).await?;
@@ -285,28 +285,28 @@ impl ChatSession {
         history
     }
 
-    fn select_model(&mut self, model_name: Option<&str>, extensions: &Extensions) {
+    fn select_model(&mut self, model_name: Option<&str>, modules: &Modules) {
         if let Some(name) = model_name.filter(|name| !name.is_empty()) {
             if name != self.model_name {
                 self.model_name = name.to_string();
-                self.rebuild(extensions);
+                self.rebuild(modules);
             }
         }
     }
 
-    /// Builds a fresh agent from the current model, settings, folder and plugins.
+    /// Builds a fresh agent from the current model, settings, folder and modules.
     /// History lives in `messages`, so nothing is lost by rebuilding.
-    fn rebuild(&mut self, extensions: &Extensions) {
+    fn rebuild(&mut self, modules: &Modules) {
         let mut settings = self.effective_settings();
-        settings.instructions = extensions.instructions(settings.instructions, self.options.instructions.is_some());
-        self.agent = MainAgent::with_extensions(
+        settings.instructions = modules.instructions(settings.instructions, self.options.instructions.is_some());
+        self.agent = MainAgent::with_modules(
             self.provider.model(&self.model_name),
             &settings,
             self.workspace.as_ref(),
             self.cancel.clone(),
-            // Plugins called from this agent are told which chat is calling, and the chat's own
+            // Modules called from this agent are told which chat is calling, and the chat's own
             // tool list applies.
-            &extensions.for_session(&self.context(), self.options.tools.clone()),
+            &modules.for_session(&self.context(), self.options.tools.clone()),
         );
     }
 
@@ -318,7 +318,7 @@ impl ChatSession {
         }
     }
 
-    /// What plugins are told about this chat.
+    /// What modules are told about this chat.
     pub fn context(&self) -> SessionContext {
         SessionContext {
             session_id: self.id.clone(),
@@ -338,20 +338,20 @@ impl ChatSession {
         &mut self,
         provider: &ProviderConfig,
         settings: &AgentSettings,
-        extensions: &Extensions,
+        modules: &Modules,
     ) {
         self.provider = provider.clone();
-        self.set_settings(settings, extensions);
+        self.set_settings(settings, modules);
     }
 
-    fn set_settings(&mut self, settings: &AgentSettings, extensions: &Extensions) {
+    fn set_settings(&mut self, settings: &AgentSettings, modules: &Modules) {
         self.settings = settings.clone();
-        self.rebuild(extensions);
+        self.rebuild(modules);
     }
 
-    fn set_workspace(&mut self, workspace: Option<Workspace>, extensions: &Extensions) {
+    fn set_workspace(&mut self, workspace: Option<Workspace>, modules: &Modules) {
         self.workspace = workspace;
-        self.rebuild(extensions);
+        self.rebuild(modules);
     }
 
     /// This chat as its database row.
@@ -399,8 +399,8 @@ pub struct ChatManager {
     store: Arc<Store>,
     /// The folder new chats start in, shared with the running agents on change.
     workspace: RwLock<Option<Workspace>>,
-    /// The plugins every agent is built with, swapped by `/reload`.
-    extensions: RwLock<Extensions>,
+    /// The modules every agent is built with, swapped by `/reload`.
+    modules: RwLock<Modules>,
     /// The turn running in each chat, if any. A turn is saved and removed under this
     /// lock, so a reader sees it either running or stored, never both.
     turns: Mutex<HashMap<String, Arc<Turn>>>,
@@ -417,35 +417,35 @@ impl ChatManager {
             sessions: RwLock::new(HashMap::new()),
             store,
             workspace: RwLock::new(None),
-            extensions: RwLock::new(Extensions::none()),
+            modules: RwLock::new(Modules::none()),
             turns: Mutex::new(HashMap::new()),
         })
     }
 
-    /// Starts the plugins found in both extension folders.
-    pub async fn load_extensions(&self) {
-        let plugins = crate::backend::extensions::load_all().await;
-        self.set_extensions(plugins).await;
+    /// Starts the modules found in both module folders.
+    pub async fn load_modules(&self) {
+        let modules = crate::backend::modules::load_all().await;
+        self.set_modules(modules).await;
     }
 
-    /// Swaps in new plugins and rebuilds every idle chat's agent. History stays put.
-    pub async fn set_extensions(&self, plugins: Vec<Arc<crate::backend::extensions::Extension>>) {
-        *self.extensions.write().await = Extensions::new(plugins);
+    /// Swaps in new modules and rebuilds every idle chat's agent. History stays put.
+    pub async fn set_modules(&self, modules: Vec<Arc<crate::backend::modules::Module>>) {
+        *self.modules.write().await = Modules::new(modules);
         self.rebuild_agents().await;
     }
 
-    pub async fn extensions(&self) -> Extensions {
-        self.extensions.read().await.clone()
+    pub async fn modules(&self) -> Modules {
+        self.modules.read().await.clone()
     }
 
-    /// Rebuilds every idle agent from the current folder and plugin list.
+    /// Rebuilds every idle agent from the current folder and module list.
     pub async fn rebuild_agents(&self) {
-        let extensions = self.extensions.read().await.clone();
+        let modules = self.modules.read().await.clone();
         let sessions: Vec<_> = self.sessions.read().await.values().cloned().collect();
         for session in sessions {
             // A chat mid-turn keeps its agent until that turn ends.
             if let Ok(mut session) = session.try_lock() {
-                session.rebuild(&extensions);
+                session.rebuild(&modules);
             }
         }
     }
@@ -592,7 +592,7 @@ impl ChatManager {
                 .await;
             // Save and unlist together.
             let mut turns = manager.turns.lock().await;
-            // How the turn ended, for plugins.
+            // How the turn ended, for modules.
             let (context, outcome) = match ran {
                 Ok((reply, calls, error)) => {
                     let mut session = session.lock().await;
@@ -607,7 +607,7 @@ impl ChatManager {
                     let calls: Vec<_> = calls.iter().map(|call| json!({"name": call.name, "args": call.args, "result": call.result})).collect();
                     (session.context(), json!({"message": content, "reply": reply, "status": status, "error": error, "calls": calls}))
                 }
-                // The turn never reached the model: refused by a plugin, or it could not start.
+                // The turn never reached the model: refused by a module, or it could not start.
                 Err(error) => {
                     turn.push("error", json!(error.to_string()));
                     let context = session.lock().await.context();
@@ -617,12 +617,12 @@ impl ChatManager {
             turns.remove(&id);
             drop(turns);
             turn.push("done", json!(null));
-            // Plugins hear about it last, so a slow one never holds up the reply.
-            let extensions = manager.extensions().await.for_session(&context, None);
+            // Modules hear about it last, so a slow one never holds up the reply.
+            let modules = manager.modules().await.for_session(&context, None);
             if outcome["status"] == "ok" {
-                extensions.after_turn(&content, outcome["reply"].as_str().unwrap_or_default()).await;
+                modules.after_turn(&content, outcome["reply"].as_str().unwrap_or_default()).await;
             }
-            extensions.turn_ended(&outcome).await;
+            modules.turn_ended(&outcome).await;
         });
         Ok(())
     }
@@ -639,13 +639,13 @@ impl ChatManager {
         providers: &[ProviderConfig],
         settings: &AgentSettings,
     ) -> Result<(String, Vec<ToolCallRecord>, Option<String>)> {
-        let extensions = self.extensions().await;
-        // Settle provider, settings and model first, so plugins hear which ones this turn uses.
+        let modules = self.modules().await;
+        // Settle provider, settings and model first, so modules hear which ones this turn uses.
         let context = {
             let mut session = session.lock().await;
             let provider = pick_provider(providers, provider_id, &session.provider.id)?;
-            session.apply_settings(provider, settings, &extensions);
-            session.select_model(model_name, &extensions);
+            session.apply_settings(provider, settings, &modules);
+            session.select_model(model_name, &modules);
             let usage = session.usage();
             if usage.used * 100 >= usage.window * COMPACT_AT_PERCENT {
                 match session.compact().await {
@@ -656,8 +656,8 @@ impl ChatManager {
             }
             session.context()
         };
-        // Plugins may rewrite the message for the model; history keeps what the user typed.
-        let (prompt, added) = extensions
+        // Modules may rewrite the message for the model; history keeps what the user typed.
+        let (prompt, added) = modules
             .for_session(&context, None)
             .before_turn(content)
             .await
@@ -665,7 +665,7 @@ impl ChatManager {
         let (mut deltas, mut made) = session
             .lock()
             .await
-            .send_message_stream(&prompt, added.as_deref(), model_name, &extensions)
+            .send_message_stream(&prompt, added.as_deref(), model_name, &modules)
             .await?;
         let (mut reply, mut calls, mut error) = (String::new(), Vec::new(), None);
         loop {
@@ -722,7 +722,7 @@ impl ChatManager {
         session.compact().await
     }
 
-    /// The chats people see: hidden ones (made by plugins) are left out. For tests; the app
+    /// The chats people see: hidden ones (made by modules) are left out. For tests; the app
     /// lists through `list_sessions_matching`.
     #[cfg(test)]
     pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>> {
@@ -782,7 +782,7 @@ impl ChatManager {
             .collect())
     }
 
-    /// Runs one tool in a chat's folder, outside any turn (a plugin's script calling a tool).
+    /// Runs one tool in a chat's folder, outside any turn (a module's script calling a tool).
     /// Reads the saved chat, not the live one, because a running turn holds the live one.
     pub async fn run_tool(&self, session_id: &str, name: &str, args: serde_json::Value) -> Result<String> {
         anyhow::ensure!(valid_id(session_id), "Session not found");
@@ -795,8 +795,8 @@ impl ChatManager {
             provider: stored.provider.clone(),
             parent: stored.parent.clone(),
         };
-        let extensions = self.extensions().await.for_session(&context, SessionOptions::from_stored(&stored).tools);
-        crate::backend::agent::run_tool(workspace.as_ref(), &extensions, name, args).await
+        let modules = self.modules().await.for_session(&context, SessionOptions::from_stored(&stored).tools);
+        crate::backend::agent::run_tool(workspace.as_ref(), &modules, name, args).await
     }
 
     /// Drops a reply the user no longer wants; the stream stops on its next poll.
@@ -806,7 +806,7 @@ impl ChatManager {
         Ok(())
     }
 
-    /// Stops the turn running in this chat, if any, and tells plugins once. Asking again while
+    /// Stops the turn running in this chat, if any, and tells modules once. Asking again while
     /// the turn winds down does not tell them again.
     async fn cancel_running(&self, session_id: &str) {
         if self.turn(session_id).await.is_none() {
@@ -819,10 +819,10 @@ impl ChatManager {
         if session.cancel.swap(true, std::sync::atomic::Ordering::Relaxed) {
             return;
         }
-        let extensions = self.extensions().await.for_session(&session.context(), None);
+        let modules = self.modules().await.for_session(&session.context(), None);
         let id = session_id.to_string();
-        // The plugins may be slow to answer; the person who cancelled should not wait for them.
-        tokio::spawn(async move { extensions.turn_cancelled(&id).await });
+        // The modules may be slow to answer; the person who cancelled should not wait for them.
+        tokio::spawn(async move { modules.turn_cancelled(&id).await });
     }
 
     pub async fn rename_session(&self, session_id: &str, title: &str) -> Result<()> {
@@ -851,18 +851,18 @@ impl ChatManager {
 
     /// Points one chat at a folder (or none); its next turn works there.
     pub async fn set_workspace(&self, session_id: &str, workspace: Option<Workspace>) -> Result<()> {
-        let extensions = self.extensions().await;
+        let modules = self.modules().await;
         let session = self.session(session_id).await?;
         let mut session = session.lock().await;
-        session.set_workspace(workspace, &extensions);
+        session.set_workspace(workspace, &modules);
         session.save()
     }
 
     pub async fn apply_agent_settings(&self, settings: &AgentSettings) {
-        let extensions = self.extensions().await;
+        let modules = self.modules().await;
         let sessions: Vec<_> = self.sessions.read().await.values().cloned().collect();
         for session in sessions {
-            session.lock().await.set_settings(settings, &extensions);
+            session.lock().await.set_settings(settings, &modules);
         }
     }
 }
@@ -872,7 +872,7 @@ mod tests {
     use super::{AgentSettings, ChatManager, ChatSession, TOOL_ROLE};
     use crate::backend::agent::ToolCallRecord;
     use crate::backend::provider::ProviderConfig;
-    use crate::backend::extensions::Extensions;
+    use crate::backend::modules::Modules;
     use crate::backend::store::StoredSession;
 
     fn store() -> std::sync::Arc<super::Store> {
@@ -968,10 +968,10 @@ mod tests {
             store(),
         );
 
-        session.select_model(Some("chosen"), &Extensions::none());
+        session.select_model(Some("chosen"), &Modules::none());
         assert_eq!(session.model_name, "chosen");
 
-        session.select_model(None, &Extensions::none());
+        session.select_model(None, &Modules::none());
         assert_eq!(session.model_name, "chosen");
     }
 
@@ -997,7 +997,7 @@ mod tests {
             ..ProviderConfig::default()
         };
 
-        session.apply_settings(&provider, &settings, &Extensions::none());
+        session.apply_settings(&provider, &settings, &Modules::none());
 
         assert_eq!(session.settings, settings);
         assert_eq!(session.model_name, "default");
@@ -1189,7 +1189,7 @@ mod tests {
         let session = manager.session(&id).await.unwrap();
         {
             let mut session = session.lock().await;
-            session.apply_settings(&providers[1], &AgentSettings::default(), &Extensions::none());
+            session.apply_settings(&providers[1], &AgentSettings::default(), &Modules::none());
             session.model_name = "m2".into();
             session.save().unwrap();
         }
@@ -1220,7 +1220,7 @@ mod tests {
             assert_eq!(session.effective_settings().instructions, "answer in haiku");
             // The global settings are applied again each turn; the override stays.
             let global = AgentSettings { instructions: "global".into(), ..AgentSettings::default() };
-            session.apply_settings(&test_provider(), &global, &Extensions::none());
+            session.apply_settings(&test_provider(), &global, &Modules::none());
             assert_eq!(session.effective_settings().instructions, "answer in haiku");
             assert_eq!(session.settings.instructions, "global");
         }
@@ -1317,10 +1317,10 @@ mod tests {
         assert!(manager.compact("no-such-chat").await.is_err());
     }
 
-    /// Cancelling a running turn, or deleting its chat, tells subscribed plugins once.
+    /// Cancelling a running turn, or deleting its chat, tells subscribed modules once.
     #[tokio::test]
-    async fn plugins_hear_once_when_a_running_turn_is_cancelled_or_its_chat_deleted() {
-        use crate::backend::extensions::Extension;
+    async fn modules_hear_once_when_a_running_turn_is_cancelled_or_its_chat_deleted() {
+        use crate::backend::modules::Module;
         use futures::StreamExt;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -1341,9 +1341,9 @@ mod tests {
             }
         });
 
-        let plugin_dir = tempfile::tempdir().unwrap();
+        let module_dir = tempfile::tempdir().unwrap();
         std::fs::write(
-            plugin_dir.path().join("plugin.py"),
+            module_dir.path().join("module.py"),
             r#"
 import json, sys
 for line in sys.stdin:
@@ -1365,16 +1365,16 @@ for line in sys.stdin:
 
         let (_dir, manager) = manager();
         let manager = std::sync::Arc::new(manager);
-        manager.set_extensions(vec![std::sync::Arc::new(Extension::start(plugin_dir.path().to_path_buf()).await.unwrap())]).await;
+        manager.set_modules(vec![std::sync::Arc::new(Module::start(module_dir.path().to_path_buf()).await.unwrap())]).await;
         let provider = ProviderConfig { base_url: url, ..test_provider() };
         let settings = AgentSettings::default();
         let log = || {
-            std::fs::read_to_string(plugin_dir.path().join("cancelled.log"))
+            std::fs::read_to_string(module_dir.path().join("cancelled.log"))
                 .map(|text| text.lines().map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()).collect::<Vec<_>>())
                 .unwrap_or_default()
         };
 
-        // Cancel twice while the turn runs: the plugin hears about it once, with the chat's context.
+        // Cancel twice while the turn runs: the module hears about it once, with the chat's context.
         let id = manager.create_session(&provider, "m", &settings).await.unwrap();
         manager.start_turn(&id, "hello", None, None, std::slice::from_ref(&provider), &settings).await.unwrap();
         hears_connection.recv().await.unwrap();
@@ -1394,7 +1394,7 @@ for line in sys.stdin:
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         let heard = log();
         assert_eq!(heard.len(), 1, "{heard:?}");
-        let ended = std::fs::read_to_string(plugin_dir.path().join("ended.log")).unwrap_or_default();
+        let ended = std::fs::read_to_string(module_dir.path().join("ended.log")).unwrap_or_default();
         assert_eq!(ended, "cancelled\n", "a cancelled turn is reported as one");
         assert_eq!(heard[0]["event"], "turn_cancelled");
         assert_eq!(heard[0]["payload"]["session_id"], id.as_str());

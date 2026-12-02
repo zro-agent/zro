@@ -37,10 +37,10 @@ async fn build_app(store: Arc<Store>, workspace: Option<&Workspace>) -> Result<a
     let data_dir = AppConfig::data_dir();
     let chat_manager =
         Arc::new(ChatManager::new(store.clone())?.with_workspace(workspace.cloned()));
-    // Bundled plugins are put in place first, so they load like any other.
-    crate::backend::bundled::install(&data_dir.join("extensions"));
-    // Plugins start with the server; a broken one is logged and skipped.
-    chat_manager.load_extensions().await;
+    // Bundled modules are put in place first, so they load like any other.
+    crate::backend::bundled::install(&data_dir.join("modules"));
+    // Modules start with the server; a broken one is logged and skipped.
+    chat_manager.load_modules().await;
     let mut config = AppConfig::load(&store)?;
     // The folder every agent works in lives in settings, so a restart keeps it.
     if let Some(path) = config.workspace.clone() {

@@ -194,7 +194,7 @@ pub async fn turn_cancelled(app: &App, payload: &Value) {
     }
 }
 
-/// Requests from the plugin's own page.
+/// Requests from the module's own page.
 pub async fn rpc(app: &App, payload: &Value) -> Result<Value, String> {
     match payload["action"].as_str() {
         Some("status") => status(app),

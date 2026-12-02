@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Improve</title>
+<link rel="icon" href="/assets/icons/zro.svg" type="image/svg+xml">
+<link rel="icon" href="/assets/icons/favicon.ico" sizes="any">
+<link rel="stylesheet" href="/assets/styles/theme.css">
+<link rel="stylesheet" href="/assets/styles/module.css">
+<script src="/assets/lib/theme.js"></script>
+</head>
+<body>
+<main>
+  <h1>Improve</h1>
+  <p class="dim">Rules for working better in a folder, proposed from how recent turns went. A rule does nothing until you approve it.</p>
+  <div id="notice" class="notice" hidden role="alert"></div>
+
+  <label>Folder <select id="folder"></select></label>
+  <div class="row">
+    <button id="analyse" type="button" class="primary">Review recent turns</button>
+    <span id="info" class="small dim" role="status"></span>
+  </div>
+  <p class="dim small">A review is one model call over the logged turns.</p>
+  <label>Model for reviews (all folders) <select id="model"></select></label>
+
+  <h2>Proposed</h2>
+  <div id="proposed" class="stack"></div>
+  <h2>Approved</h2>
+  <div id="approved" class="stack"></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let timer = null;
+let shown = "";
+
+async function request(url, options) {
+  const res = await fetch(url, options);
+  const text = await res.text();
+  if (!res.ok) throw new Error(text.trim() || "HTTP " + res.status);
+  return JSON.parse(text);
+}
+
+async function rpc(action, more) {
+  clearTimeout(timer);
+  try {
+    const result = await request("/api/modules/improve/rpc", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action, workspace: $("folder").value, ...more }),
+    });
+    $("notice").hidden = true;
+    render(result);
+    // Filled once: redrawing it on every poll would close an open list.
+    if (!$("model").options.length) loadModels(result.provider, result.model);
+    if (result.running) timer = setTimeout(() => rpc("list"), 2000);
+  } catch (error) {
+    $("notice").textContent = error.message;
+    $("notice").hidden = false;
+  }
+}
+
+// Rules come from a model reading chats, so they only ever go in as text.
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function button(label, cls, onclick) {
+  const b = el("button", cls, label);
+  b.type = "button";
+  b.onclick = onclick;
+  return b;
+}
+
+// The wording is editable before and after approval.
+function card(rule) {
+  const box = el("div", "card");
+  const text = el("textarea");
+  text.value = rule.text;
+  text.maxLength = 300;
+  text.setAttribute("aria-label", "Rule");
+  const decide = (status) => rpc("decide", { id: rule.id, status, text: text.value });
+  const row = el("div", "row");
+  if (rule.status === "proposed") {
+    row.append(button("Approve", "primary", () => decide("approved")), button("Reject", "danger", () => decide("rejected")));
+  } else {
+    row.append(button("Save wording", "", () => decide("approved")), button("Remove", "danger", () => decide("rejected")));
+  }
+  box.append(text, el("div", "dim small", rule.why), row);
+  return box;
+}
+
+function render(result) {
+  $("analyse").disabled = result.running || !result.turns;
+  $("info").textContent = result.running ? "Reviewing…" : result.note || result.turns + " turn(s) logged.";
+  // Redrawing would throw away wording being edited, so only do it when the rules change.
+  const next = JSON.stringify([$("folder").value, result.rules]);
+  if (next === shown) return;
+  shown = next;
+  for (const status of ["proposed", "approved"]) {
+    const cards = result.rules.filter((rule) => rule.status === status).map(card);
+    if (!cards.length) cards.push(el("div", "card dim", status === "proposed" ? "Nothing waiting for you." : "No rules in effect."));
+    $(status).replaceChildren(...cards);
+  }
+}
+
+// An option's value carries the provider too: the same model name can exist at several.
+const choice = (provider, model) => (model || provider ? JSON.stringify([provider, model]) : "");
+
+// Every provider's models in one list, as the chat's picker offers them. The saved choice
+// stays selectable even when no list has it.
+async function loadModels(provider, model) {
+  const saved = choice(provider, model);
+  const select = $("model");
+  select.replaceChildren(new Option("The reviewed chat's own model", ""));
+  if (saved) select.add(new Option(model + (provider ? " (" + provider + ")" : ""), saved));
+  select.value = saved;
+  const providers = await request("/api/providers").catch(() => []);
+  const lists = await Promise.all(providers.map((p) =>
+    request("/api/models?provider=" + encodeURIComponent(p.id)).then((reply) => reply.models ?? [], () => [])));
+  providers.forEach((p, i) => {
+    // `shown_models` limits a list; a provider that lists nothing offers the typed names.
+    const names = lists[i].length
+      ? lists[i].filter((m) => !Array.isArray(p.shown_models) || p.shown_models.includes(m))
+      : (p.shown_models ?? []);
+    if (!names.length) return;
+    const group = document.createElement("optgroup");
+    group.label = p.name;
+    for (const name of names) {
+      const value = choice(p.id, name);
+      // Listed where it belongs, so the stand-in above is not needed.
+      if (value === saved) [...select.options].find((o) => o.value === value)?.remove();
+      group.append(new Option(name, value));
+    }
+    const chosen = select.value;
+    select.append(group);
+    select.value = chosen || saved;
+  });
+}
+
+async function start() {
+  try {
+    const saved = await request("/api/workspaces");
+    const options = saved.workspaces.map((path) => new Option(path, path, false, path === saved.default));
+    $("folder").replaceChildren(...options, new Option("Chats without a folder", ""));
+  } catch (error) {
+    $("folder").replaceChildren(new Option("Chats without a folder", ""));
+  }
+  await rpc("list");
+}
+
+$("model").onchange = () => {
+  const [provider, model] = $("model").value ? JSON.parse($("model").value) : ["", ""];
+  rpc("save_model", { provider, model });
+};
+$("folder").onchange = () => rpc("list");
+$("analyse").onclick = () => rpc("analyse");
+document.addEventListener("visibilitychange", () => { if (!document.hidden) rpc("list"); });
+start();
+</script>
+</body>
+</html>

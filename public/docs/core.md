@@ -1,19 +1,19 @@
 # Core Requirements — the harness
 
-The agent loop, the four built-in tools, and the one door extensions knock on.
-Everything about plugin processes, protocols and hooks lives in `extensions.md`.
+The agent loop, the four built-in tools, and the one door modules knock on.
+Everything about module processes, protocols and hooks lives in `modules.md`.
 If a change needs edits on both sides of that door, change the contract here first.
 
 ## 1. Shape
 
 - Rust, using `rig-core` / `rig-agent`.
-- Minimal: no MCP (`rmcp`), no plugin framework, no extra abstractions. MCP lives only in the bundled plugin binary `zro-mcp`, never in the `zrocore` process (see `extensions.md` §7). Subagents are likewise a bundled plugin, `zro-subagent` (§8).
+- Minimal: no MCP (`rmcp`), no module framework, no extra abstractions. MCP lives only in the bundled module binary `zro-mcp`, never in the `zrocore` process (see `modules.md` §7). Subagents are likewise a bundled module, `zro-subagent` (§8).
 - Deletion and simplification are always allowed; additions need a reason.
 
 ### Module layout
 
-The core owns everything except plugin process handling, which lives inside
-`extensions.rs`.
+The core owns everything except module process handling, which lives inside
+`modules.rs`.
 
 ```text
 src/
@@ -32,7 +32,7 @@ src/
       mod.rs           MainAgent: AgentBuilder + AgentRunner
     tools/
       mod.rs           ToolSet: read, write, edit, bash
-    extensions.rs      plugin processes, plugin tools, the hook (see extensions.md)
+    modules.rs      module processes, module tools, the hook (see modules.md)
   web/
     mod.rs  api.rs     axum routes
     page/              browser UI
@@ -47,8 +47,8 @@ flowchart TD
     CM --> AG[agent/MainAgent]
     AG -->|AgentBuilder| T[tools/ToolSet]
     T --> B[read · write · edit · bash]
-    T --> X[extensions.rs plugin tools]
-    AG -->|add_hook| H[extensions.rs ExtensionHook]
+    T --> X[modules.rs module tools]
+    AG -->|add_hook| H[modules.rs ModuleHook]
     AG -->|AgentRunner| P[provider.rs model]
 ```
 
@@ -95,9 +95,9 @@ the same run that asked for it.
 - The tool list reaches `AgentBuilder` through one seam (`ToolSet::tools()`),
   so a new tool source needs no change in `agent.rs`.
 
-## 4. The extension seam (host side only)
+## 4. The module seam (host side only)
 
-The core promises extension plugins exactly three things:
+The core promises modules exactly three things:
 
 ```mermaid
 flowchart LR
@@ -106,7 +106,7 @@ flowchart LR
       HK[AgentHook on HookStack]
       RL["/reload"]
     end
-    subgraph "extensions.rs"
+    subgraph "modules.rs"
       SL[tool slot] 
       HS[hook slot]
       LC[lifecycle]
@@ -114,43 +114,43 @@ flowchart LR
     AB -.-> SL
     HK -.-> HS
     RL -.-> LC
-    SL --> PL[plugin process]
+    SL --> PL[module process]
     HS --> PL
     LC --> PL
 ```
 
-1. **A tool slot.** Each plugin tool becomes a `DynamicTool` registered on
-   `AgentBuilder`. Plugin tools work with or without a workspace folder, and a plugin
+1. **A tool slot.** Each module tool becomes a `DynamicTool` registered on
+   `AgentBuilder`. Module tools work with or without a workspace folder, and a module
    tool named like a built-in (`read`, `write`, `edit`, `bash`) replaces it, so any
    built-in can be swapped for a safer or smarter one. `agent::tools()` is the one
    place the two sources are merged.
-2. **A hook slot.** Exactly one `ExtensionHook` is installed with
-   `AgentBuilder::add_hook`, and only when a plugin subscribed to a tool hook.
+2. **A hook slot.** Exactly one `ModuleHook` is installed with
+   `AgentBuilder::add_hook`, and only when a module subscribed to a tool hook.
    Turn hooks (`before_turn`, `after_turn`, `turn_cancelled`) are called by `ChatManager` around the run.
    `agent/mod.rs` sees `HookEvent` in and `HookDecision` out; it never sees a
    process.
 3. **A lifecycle.** Folders are scanned at startup and on reload.
-   `ChatManager::load_extensions` starts them, `set_extensions` swaps the set and
+   `ChatManager::load_modules` starts them, `set_modules` swaps the set and
    rebuilds every idle agent. History lives in `messages`, so nothing is lost.
-   An agent mid-turn keeps its old plugin set until that turn ends.
-   The trigger is `POST /api/extensions` (Settings → *Reload plugins*); there is
+   An agent mid-turn keeps its old module set until that turn ends.
+   The trigger is `POST /api/modules` (Settings → Modules → *Reload modules*); there is
    no terminal command, since the app has no terminal chat.
 
 The core does **not** know:
 
-- which language a plugin is written in,
+- which language a module is written in,
 - how messages are framed on the wire,
-- what a plugin's `init` reply contains,
+- what a module's `init` reply contains,
 - what `allow` / `block` / `modify` mean beyond calling the hook.
 
-Those are defined in `extensions.md`.
+Those are defined in `modules.md`.
 
 ## 5. Robustness at the seam
 
-- A broken plugin is skipped and logged, never fatal.
+- A broken module is skipped and logged, never fatal.
 - Every child-process call is bounded by a timeout.
 - Child `stderr` goes to host logs, never to the model as tool output.
-- A plugin that dies mid-run yields a tool error, not a crashed harness.
+- A module that dies mid-run yields a tool error, not a crashed harness.
 
 ## 6. Interfaces the host must expose
 
@@ -164,6 +164,6 @@ Those are defined in `extensions.md`.
 
 ## 7. Out of scope
 
-- Plugin packaging, registries, versioning.
-- Hot-reloading a single plugin without a full `/reload`.
-- Network plugins, remote plugins, sandboxing beyond the workspace folder.
+- Module packaging, registries, versioning.
+- Hot-reloading a single module without a full `/reload`.
+- Network modules, remote modules, sandboxing beyond the workspace folder.

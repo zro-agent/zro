@@ -1,4 +1,4 @@
-//! zro-mcp: a zrocore plugin that is an MCP client.
+//! zro-mcp: a zrocore module that is an MCP client.
 //!
 //! zrocore speaks JSON lines to this process (one reply line per message); this process
 //! speaks MCP over stdio to the servers listed in `servers.json` and exposes their tools to
@@ -86,7 +86,7 @@ fn init_reply(hub: &Hub) -> Value {
     })
 }
 
-/// Requests from the plugin's own page.
+/// Requests from the module's own page.
 async fn rpc(hub: &mut Hub, payload: &Value) -> Result<Value, String> {
     match payload["action"].as_str() {
         Some("status") => Ok(status(hub)),
@@ -103,8 +103,8 @@ async fn rpc(hub: &mut Hub, payload: &Value) -> Result<Value, String> {
         Some("oauth_start") => {
             let name = payload["name"].as_str().unwrap_or_default();
             let redirect = payload["redirect_uri"].as_str().unwrap_or_default();
-            // Only this plugin's own callback page may receive the code.
-            if !(redirect.starts_with("http://") || redirect.starts_with("https://")) || !redirect.ends_with("/ext/mcp/callback.html") {
+            // Only this module's own callback page may receive the code.
+            if !(redirect.starts_with("http://") || redirect.starts_with("https://")) || !redirect.ends_with("/modules/mcp/callback.html") {
                 return Err("bad redirect_uri".into());
             }
             Ok(json!({"auth_url": hub.start_sign_in(name, redirect).await?}))

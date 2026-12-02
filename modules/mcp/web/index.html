@@ -7,61 +7,17 @@
 <link rel="icon" href="/assets/icons/zro.svg" type="image/svg+xml">
 <link rel="icon" href="/assets/icons/favicon.ico" sizes="any">
 <link rel="stylesheet" href="/assets/styles/theme.css">
+<link rel="stylesheet" href="/assets/styles/module.css">
 <script src="/assets/lib/theme.js"></script>
 <style>
-*, *::before, *::after { box-sizing: border-box; }
-html, body { margin: 0; min-height: 100%; }
-body { font: 13px/1.6 var(--font-ui); color: var(--text); background: var(--bg); overflow-wrap: anywhere; }
-[hidden] { display: none !important; }
-button, input, textarea { font: inherit; color: inherit; }
-button {
-  background: var(--bg-input); border: 1px solid var(--line); border-radius: 8px;
-  padding: 5px 12px; cursor: pointer;
-}
-button:hover { border-color: var(--accent-line); }
-button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-button:disabled { opacity: 0.5; cursor: default; }
-.primary { border-color: var(--signal); background: var(--signal); color: var(--signal-fg); }
-.primary:hover:not(:disabled) { border-color: var(--signal); }
-.danger:hover { border-color: var(--bad); color: var(--bad); }
-
-main { max-width: 760px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
-header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-h1 { font-size: 16px; margin: 0; margin-right: auto; }
-p { margin: 0; }
-.dim { color: var(--text-dim); }
-.small { font-size: 12px; }
-
-.notice { border: 1px solid var(--line); border-left-width: 3px; border-radius: 6px; padding: 8px 12px; background: var(--bg-raised); }
-.notice.warn { border-color: var(--signal); background: var(--accent-soft); }
-.notice.ok { border-color: var(--ok); }
-.notice.err { border-color: var(--bad); color: var(--bad); }
-
-.card { border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--bg-raised); display: flex; flex-direction: column; gap: 6px; }
-.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.row .grow { margin-right: auto; }
-.name { font-weight: 700; }
-.badge { font-size: 12px; border: 1px solid; border-radius: 999px; padding: 0 8px; }
+h1 { margin-right: auto; }
 .badge.running { color: var(--ok); border-color: var(--ok); }
-.badge.failed { color: var(--bad); border-color: var(--bad); }
 .badge.needs_sign_in { color: var(--text); border-color: var(--accent); }
-.cmd { color: var(--text-dim); font-size: 13px; }
-.error { color: var(--bad); font-size: 13px; white-space: pre-wrap; }
-details summary { cursor: pointer; color: var(--text-dim); }
-details summary:hover { color: var(--text); }
-.tool { padding: 4px 0 0 12px; font-size: 13px; }
+.cmd { color: var(--text-dim); }
+.tool { padding: var(--space-1) 0 0 var(--space-3); }
 .tool b { color: var(--signal); font-weight: 500; }
-
-form { gap: 10px; }
-label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--text-dim); }
-input, textarea, select {
-  background: var(--bg-input); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px;
-  width: 100%; text-transform: none; letter-spacing: 0; font-size: 14px;
-}
-input[readonly] { opacity: 0.6; }
-textarea { resize: vertical; min-height: 4.5em; }
-.presets { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-.presets button { font-size: 12px; padding: 2px 8px; }
+.presets { display: flex; gap: var(--space-2); flex-wrap: wrap; align-items: center; }
+.presets button { font-size: var(--text-sm); padding: var(--pad-small); }
 </style>
 </head>
 <body>
@@ -71,7 +27,7 @@ textarea { resize: vertical; min-height: 4.5em; }
     <button id="refresh" type="button">Refresh</button>
     <button id="add" type="button" class="primary">Add server</button>
   </header>
-  <p class="dim">Local servers are programs this plugin runs; remote servers are reached over HTTP and can ask you to sign in. Their tools reach the model through tool_search, prefixed <code>server.tool</code>.</p>
+  <p class="dim">Local servers are programs this module runs; remote servers are reached over HTTP and can ask you to sign in. Their tools reach the model through tool_search, prefixed <code>server.tool</code>.</p>
   <div class="notice warn"><b>Warning:</b> a local server runs arbitrary commands on your machine with your permissions. Only add servers you trust.</div>
   <div id="notice" class="notice" hidden role="status"></div>
   <form id="form" class="card" hidden autocomplete="off">
@@ -93,7 +49,7 @@ textarea { resize: vertical; min-height: 4.5em; }
       <span id="form-busy" class="dim small" hidden>Saving, restarting servers (up to ~25s)...</span>
     </div>
   </form>
-  <div id="list" style="display:flex;flex-direction:column;gap:12px"></div>
+  <div id="list" class="stack"></div>
 </main>
 <script>
 const PRESETS = [
@@ -108,7 +64,7 @@ let editing = null; // null = form closed, "" = adding, else the name being edit
 let busy = false;
 
 async function rpc(payload) {
-  const res = await fetch("/api/ext/mcp/rpc", {
+  const res = await fetch("/api/modules/mcp/rpc", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
@@ -198,10 +154,10 @@ function toSpec(s) {
 }
 
 // The callback page, served by this app, is where the sign-in comes back to.
-const REDIRECT = () => location.origin + "/ext/mcp/callback.html";
+const REDIRECT = () => location.origin + "/modules/mcp/callback.html";
 
-async function reloadPlugins() {
-  await fetch("/api/extensions", { method: "POST" });
+async function reloadModules() {
+  await fetch("/api/modules", { method: "POST" });
 }
 
 async function signIn(name) {
@@ -229,7 +185,7 @@ async function signIn(name) {
 async function signOut(name) {
   try {
     await rpc({ action: "oauth_signout", name });
-    await reloadPlugins();
+    await reloadModules();
     showNotice("ok", "Signed out of " + name + ".");
     await refresh();
   } catch (e) {
@@ -312,7 +268,7 @@ async function save(next) {
 }
 
 function saved(summary) {
-  showNotice("ok", "Saved. Reload plugins in Settings → Plugins for the model to see the changes. (" + summary + ")");
+  showNotice("ok", "Saved. Reload modules in Settings → Modules for the model to see the changes. (" + summary + ")");
 }
 
 async function submitForm(ev) {

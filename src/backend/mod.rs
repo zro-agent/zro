@@ -3,7 +3,7 @@ pub mod auth;
 pub mod bundled;
 pub mod chat;
 pub mod config;
-pub mod extensions;
+pub mod modules;
 pub mod provider;
 pub mod store;
 pub mod tools;

@@ -1,5 +1,5 @@
-//! Static pages that plugins serve from their own `web/` folder, at `/ext/<plugin>/<file>`.
-//! The page runs in the app's own origin, so it is exactly as trusted as the plugin.
+//! Static pages that modules serve from their own `web/` folder, at `/modules/<module>/<file>`.
+//! The page runs in the app's own origin, so it is exactly as trusted as the module.
 
 use super::AppState;
 use axum::{
@@ -8,8 +8,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-pub async fn file(State(state): State<AppState>, Path((plugin, path)): Path<(String, String)>) -> Response {
-    let Some(root) = state.chat_manager.extensions().await.web_root(&plugin) else {
+pub async fn file(State(state): State<AppState>, Path((module, path)): Path<(String, String)>) -> Response {
+    let Some(root) = state.chat_manager.modules().await.web_root(&module) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     // Both sides are canonical, so `..` and a symlink pointing out of `web/` both fail the prefix test.

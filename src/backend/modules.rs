@@ -1,16 +1,16 @@
-//! The plugin door: one long-lived child process per extension folder, spoken to
+//! The module door: one long-lived child process per module folder, spoken to
 //! with three JSONL messages over stdin/stdout.
 //!
-//! A plugin may answer three things, and nothing else:
+//! A module may answer three things, and nothing else:
 //!   {"type":"init"}                                     -> name, tools, hooks, pages
 //!   {"type":"event","event":"before_tool_call",...}      -> allow | block | modify
 //!   {"type":"tool","name":"...","args":{...}}           -> result | error
-//!   {"type":"rpc","payload":{...}}                      -> result | error   (from the plugin's own page)
+//!   {"type":"rpc","payload":{...}}                      -> result | error   (from the module's own page)
 //!
-//! Everything a plugin can do to the harness goes through this file. A broken
-//! plugin is logged and ignored, never fatal: it cannot take the server down.
+//! Everything a module can do to the harness goes through this file. A broken
+//! module is logged and ignored, never fatal: it cannot take the server down.
 
-use crate::backend::agent::{ExtensionHook, HookDecision, HookEvent, ToolFilter};
+use crate::backend::agent::{ModuleHook, HookDecision, HookEvent, ToolFilter};
 use anyhow::{Context, Result, anyhow, bail};
 use rig_agent::tool::{DynamicTool, ToolErrorKind, ToolExecutionError, ToolOutput};
 use rig_core::completion::message::ToolName;
@@ -24,11 +24,11 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
-/// Longest an event or a default tool call may take. A silent plugin is a hung turn.
+/// Longest an event or a default tool call may take. A silent module is a hung turn.
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 /// Starting up may mean launching other programs, so `init` gets longer.
 const INIT_TIMEOUT: Duration = Duration::from_secs(30);
-/// The most a plugin may ask for per tool call with `timeout` in its `init` reply.
+/// The most a module may ask for per tool call with `timeout` in its `init` reply.
 const MAX_TOOL_SECONDS: u64 = 300;
 
 /// The two tools that stand in for deferred ones; the agent recognises them by name.
@@ -39,7 +39,7 @@ const SEARCH_LIMIT: usize = 10;
 pub const TOOL_SEARCH_ABOUT: &str = "Find more tools by keyword. Returns each match's name, description and argument schema; run one with use_tool.";
 pub const USE_TOOL_ABOUT: &str = "Run a tool found with tool_search. Pass its exact name and arguments that match its schema.";
 
-/// What a plugin is told about the chat a call belongs to: sent as `context` with every
+/// What a module is told about the chat a call belongs to: sent as `context` with every
 /// `tool` and `event` message.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct SessionContext {
@@ -47,13 +47,13 @@ pub struct SessionContext {
     pub workspace: Option<String>,
     pub model: String,
     pub provider: String,
-    /// The chat that started this one, for chats made by a plugin on a caller's behalf.
+    /// The chat that started this one, for chats made by a module on a caller's behalf.
     pub parent: Option<String>,
 }
 
-/// A tool a plugin declared in its `init` reply.
+/// A tool a module declared in its `init` reply.
 #[derive(Debug, Clone, Deserialize)]
-pub struct PluginTool {
+pub struct ModuleTool {
     pub name: String,
     #[serde(default)]
     pub description: String,
@@ -61,16 +61,16 @@ pub struct PluginTool {
     #[serde(default)]
     pub parameters: Option<Value>,
     /// Not shown to the model up front: it finds the tool with `tool_search` and runs it
-    /// with `use_tool`. For plugins with many tools, so they do not fill the prompt.
+    /// with `use_tool`. For modules with many tools, so they do not fill the prompt.
     #[serde(default)]
     pub deferred: bool,
 }
 
-/// A page a plugin serves from its `web/` folder, linked from the chat sidebar.
+/// A page a module serves from its `web/` folder, linked from the chat sidebar.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PluginPage {
+pub struct ModulePage {
     pub title: String,
-    /// File inside the plugin's `web/` folder.
+    /// File inside the module's `web/` folder.
     pub path: String,
 }
 
@@ -79,21 +79,21 @@ struct InitReply {
     #[serde(default)]
     name: String,
     #[serde(default)]
-    tools: Vec<PluginTool>,
+    tools: Vec<ModuleTool>,
     #[serde(default)]
     hooks: Vec<String>,
     #[serde(default)]
-    pages: Vec<PluginPage>,
+    pages: Vec<ModulePage>,
     /// Seconds a tool call or `rpc` may take; the default is 10.
     #[serde(default)]
     timeout: Option<u64>,
     #[serde(default)]
-    instructions: Option<PluginInstructions>,
+    instructions: Option<ModuleInstructions>,
 }
 
-/// Text a plugin adds to the agent's instructions, or puts in their place.
+/// Text a module adds to the agent's instructions, or puts in their place.
 #[derive(Debug, Clone, Deserialize)]
-struct PluginInstructions {
+struct ModuleInstructions {
     #[serde(default)]
     mode: InstructionsMode,
     text: String,
@@ -134,7 +134,7 @@ struct EventReply {
 
 /// A child process, plus the line reader only this module touches.
 struct Process {
-    /// Held so the child is killed when the plugin goes away.
+    /// Held so the child is killed when the module goes away.
     _child: Child,
     stdin: ChildStdin,
     stdout: Lines<BufReader<ChildStdout>>,
@@ -151,9 +151,9 @@ impl Process {
             self.stdin.flush().await?;
             self.owed += 1;
             loop {
-                // The plugin answered `init` and then died; do not respawn mid-turn.
+                // The module answered `init` and then died; do not respawn mid-turn.
                 let Some(reply) = self.stdout.next_line().await? else {
-                    bail!("plugin closed its output");
+                    bail!("module closed its output");
                 };
                 self.owed -= 1;
                 // Late answers to calls that timed out come first and are dropped.
@@ -164,35 +164,35 @@ impl Process {
         };
         tokio::time::timeout(limit, io)
             .await
-            .map_err(|_| anyhow!("plugin did not answer within {limit:?}"))?
+            .map_err(|_| anyhow!("module did not answer within {limit:?}"))?
     }
 }
 
-/// One folder's worth of plugin: its process, its tools, the hooks it wants.
-pub struct Extension {
+/// One folder's worth of module: its process, its tools, the hooks it wants.
+pub struct Module {
     name: String,
     dir: PathBuf,
-    tools: Vec<PluginTool>,
+    tools: Vec<ModuleTool>,
     hooks: Vec<String>,
-    pages: Vec<PluginPage>,
-    instructions: Option<PluginInstructions>,
+    pages: Vec<ModulePage>,
+    instructions: Option<ModuleInstructions>,
     /// How long a tool call or `rpc` may take.
     call_timeout: Duration,
     /// Callers queue here: one message is in flight at a time.
     process: Arc<tokio::sync::Mutex<Process>>,
 }
 
-impl Extension {
+impl Module {
     /// Starts the process and completes the `init` handshake, or explains why not.
     pub(crate) async fn start(dir: PathBuf) -> Result<Self> {
         let (mut command, program) = launcher(&dir)?;
         command
             .current_dir(&dir)
-            // Where a plugin can reach the app's own API (start chats, read messages).
+            // Where a module can reach the app's own API (start chats, read messages).
             .env("ZRO_API_URL", format!("http://127.0.0.1:{}", crate::backend::config::port()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            // A plugin's chatter must never reach the model as tool output.
+            // A module's chatter must never reach the model as tool output.
             .stderr(Stdio::inherit())
             .kill_on_drop(true);
         let mut child = command
@@ -215,15 +215,15 @@ impl Extension {
         } else {
             init.name
         };
-        // Pages live at /ext/<name>/, so a name that is not URL-safe cannot serve any.
+        // Pages live at /modules/<name>/, so a name that is not URL-safe cannot serve any.
         let url_safe = name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
         let pages = if url_safe || init.pages.is_empty() {
             init.pages
         } else {
-            tracing::warn!(plugin = %name, "Plugin name is not URL-safe (letters, digits, . _ -); its pages are not served");
+            tracing::warn!(module = %name, "Module name is not URL-safe (letters, digits, . _ -); its pages are not served");
             Vec::new()
         };
-        tracing::info!(plugin = %name, tools = init.tools.len(), "Plugin ready");
+        tracing::info!(module = %name, tools = init.tools.len(), "Module ready");
         Ok(Self {
             name,
             dir,
@@ -242,11 +242,11 @@ impl Extension {
     async fn exchange(&self, message: Value, limit: Duration) -> Result<String> {
         let mut process = tokio::time::timeout(self.call_timeout, self.process.clone().lock_owned())
             .await
-            .map_err(|_| anyhow!("plugin is busy"))?;
+            .map_err(|_| anyhow!("module is busy"))?;
         tokio::spawn(async move { process.call(&message, limit).await }).await?
     }
 
-    /// Runs one of this plugin's tools.
+    /// Runs one of this module's tools.
     async fn call_tool(&self, name: &str, args: Value, context: Option<&Value>) -> Result<String> {
         let message = with_context(json!({"type": "tool", "name": name, "args": args}), context);
         let reply = self.exchange(message, self.call_timeout).await?;
@@ -259,7 +259,7 @@ impl Extension {
         }
     }
 
-    /// Passes a request from the plugin's own web page to the plugin and returns its answer.
+    /// Passes a request from the module's own web page to the module and returns its answer.
     async fn rpc(&self, payload: Value) -> Result<Value> {
         let reply = self.exchange(json!({"type": "rpc", "payload": payload}), self.call_timeout).await?;
         let answer: RpcReply = serde_json::from_str(&reply)
@@ -267,7 +267,7 @@ impl Extension {
         match (answer.result, answer.error) {
             (_, Some(error)) => bail!("{error}"),
             (Some(result), None) => Ok(result),
-            (None, None) => bail!("the plugin does not answer rpc requests"),
+            (None, None) => bail!("the module does not answer rpc requests"),
         }
     }
 
@@ -275,7 +275,7 @@ impl Extension {
         self.hooks.iter().any(|wanted| wanted == hook)
     }
 
-    /// Asks this plugin about one hook event.
+    /// Asks this module about one hook event.
     async fn event(&self, event: &str, payload: Value, context: Option<&Value>) -> Result<EventReply> {
         let message = with_context(json!({"type": "event", "event": event, "payload": payload}), context);
         let reply = self.exchange(message, CALL_TIMEOUT).await?;
@@ -292,24 +292,24 @@ fn with_context(mut message: Value, context: Option<&Value>) -> Value {
     message
 }
 
-/// How a plugin folder is started, and the program name for messages.
+/// How a module folder is started, and the program name for messages.
 fn launcher(dir: &Path) -> Result<(Command, String)> {
     // A bare `node` cannot run TypeScript, so only plain JS falls back that far.
     let bun = which("bun");
     let candidates: [(&str, &str, Vec<&str>); 3] = [
-        ("plugin.py", "python3", vec!["plugin.py"]),
-        ("plugin.ts", "bun", vec!["run", "plugin.ts"]),
-        ("plugin.js", if bun { "bun" } else { "node" }, vec!["run", "plugin.js"]),
+        ("module.py", "python3", vec!["module.py"]),
+        ("module.ts", "bun", vec!["run", "module.ts"]),
+        ("module.js", if bun { "bun" } else { "node" }, vec!["run", "module.js"]),
     ];
     for (file, program, argv) in candidates {
         if !dir.join(file).is_file() {
             continue;
         }
-        if file == "plugin.ts" && !bun {
-            bail!("plugin.ts needs bun");
+        if file == "module.ts" && !bun {
+            bail!("module.ts needs bun");
         }
         let argv = if program == "node" {
-            vec!["plugin.js"]
+            vec!["module.js"]
         } else {
             argv
         };
@@ -317,13 +317,13 @@ fn launcher(dir: &Path) -> Result<(Command, String)> {
         command.args(argv);
         return Ok((command, program.to_string()));
     }
-    let binary = dir.join("plugin");
+    let binary = dir.join("module");
     if binary.is_file() {
         let mut command = Command::new(&binary);
         command.current_dir(dir);
-        return Ok((command, "./plugin".to_string()));
+        return Ok((command, "./module".to_string()));
     }
-    bail!("no plugin.py, plugin.ts, plugin.js or plugin found")
+    bail!("no module.py, module.ts, module.js or module found")
 }
 
 fn which(program: &str) -> bool {
@@ -339,24 +339,24 @@ fn which(program: &str) -> bool {
 fn folder_name(dir: &Path) -> String {
     dir.file_name()
         .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_else(|| "plugin".to_string())
+        .unwrap_or_else(|| "module".to_string())
 }
 
 fn truncate(reply: &str) -> String {
     reply.chars().take(200).collect()
 }
 
-/// Every plugin folder, project first so a local plugin wins a name clash.
-fn extension_dirs() -> Vec<PathBuf> {
-    let home = crate::backend::config::AppConfig::data_dir().join("extensions");
-    let project = PathBuf::from(".zroagent/extensions");
+/// Every module folder, project first so a local module wins a name clash.
+fn module_dirs() -> Vec<PathBuf> {
+    let home = crate::backend::config::AppConfig::data_dir().join("modules");
+    let project = PathBuf::from(".zroagent/modules");
     vec![project, home]
 }
 
-/// Starts every plugin it can. A folder that fails is logged and skipped.
-pub async fn load_all() -> Vec<Arc<Extension>> {
-    let mut loaded: Vec<Arc<Extension>> = Vec::new();
-    for root in extension_dirs() {
+/// Starts every module it can. A folder that fails is logged and skipped.
+pub async fn load_all() -> Vec<Arc<Module>> {
+    let mut loaded: Vec<Arc<Module>> = Vec::new();
+    for root in module_dirs() {
         let Ok(entries) = std::fs::read_dir(&root) else {
             continue;
         };
@@ -369,48 +369,48 @@ pub async fn load_all() -> Vec<Arc<Extension>> {
         for dir in dirs {
             if loaded
                 .iter()
-                .any(|plugin| plugin.dir == dir || plugin.dir.file_name() == dir.file_name())
+                .any(|module| module.dir == dir || module.dir.file_name() == dir.file_name())
             {
                 continue;
             }
-            match Extension::start(dir.clone()).await {
-                Ok(plugin) => loaded.push(Arc::new(plugin)),
-                // A folder with no plugin file is not an error worth shouting about.
-                Err(error) => tracing::warn!(folder = %dir.display(), %error, "Plugin skipped"),
+            match Module::start(dir.clone()).await {
+                Ok(module) => loaded.push(Arc::new(module)),
+                // A folder with no module file is not an error worth shouting about.
+                Err(error) => tracing::warn!(folder = %dir.display(), %error, "Module skipped"),
             }
         }
     }
     loaded
 }
 
-/// The plugins backing one running agent, holding the tools the model may call
+/// The modules backing one running agent, holding the tools the model may call
 /// and the hook that sees every call before and after it runs.
 #[derive(Clone)]
-pub struct Extensions {
-    plugins: Arc<Vec<Arc<Extension>>>,
-    /// The chat these extensions were made for (`for_session`); sent with every call.
+pub struct Modules {
+    modules: Arc<Vec<Arc<Module>>>,
+    /// The chat these modules were made for (`for_session`); sent with every call.
     context: Option<Arc<Value>>,
     /// That chat's own allow/deny list of tools.
     filter: Option<Arc<ToolFilter>>,
 }
 
-impl Extensions {
-    /// No plugins at all: the built-in four tools and nothing else.
+impl Modules {
+    /// No modules at all: the built-in four tools and nothing else.
     #[must_use]
     pub fn none() -> Self {
         Self::new(Vec::new())
     }
 
     #[must_use]
-    pub fn new(plugins: Vec<Arc<Extension>>) -> Self {
+    pub fn new(modules: Vec<Arc<Module>>) -> Self {
         Self {
-            plugins: Arc::new(plugins),
+            modules: Arc::new(modules),
             context: None,
             filter: None,
         }
     }
 
-    /// The same plugins, for one chat: its tools and hooks tell plugins which chat calls them,
+    /// The same modules, for one chat: its tools and hooks tell modules which chat calls them,
     /// and the chat's own tool list (if any) decides which deferred tools it can find.
     #[must_use]
     pub fn for_session(&self, context: &SessionContext, filter: Option<ToolFilter>) -> Self {
@@ -421,11 +421,11 @@ impl Extensions {
         }
     }
 
-    /// The agent's instructions with the plugins' text applied, in folder order. A `replace`
-    /// swaps the default instructions (the first plugin to ask wins); a chat that has its own
+    /// The agent's instructions with the modules' text applied, in folder order. A `replace`
+    /// swaps the default instructions (the first module to ask wins); a chat that has its own
     /// (`own`) keeps them. An `append` is added after whatever the chat runs with.
     pub fn instructions(&self, base: String, own: bool) -> String {
-        let asked = || self.plugins.iter().filter_map(|plugin| plugin.instructions.as_ref());
+        let asked = || self.modules.iter().filter_map(|module| module.instructions.as_ref());
         let replaced = asked().find(|asked| asked.mode == InstructionsMode::Replace).filter(|_| !own);
         let mut text = replaced.map_or(base, |asked| asked.text.clone());
         for asked in asked().filter(|asked| asked.mode == InstructionsMode::Append) {
@@ -439,35 +439,35 @@ impl Extensions {
         self.filter.as_deref()
     }
 
-    /// Names of the loaded plugins, for logs and the settings page.
+    /// Names of the loaded modules, for logs and the settings page.
     pub fn names(&self) -> Vec<String> {
-        self.plugins.iter().map(|plugin| plugin.name.clone()).collect()
+        self.modules.iter().map(|module| module.name.clone()).collect()
     }
 
-    /// One `DynamicTool` per tool a plugin declared and did not defer, bound to a live process.
+    /// One `DynamicTool` per tool a module declared and did not defer, bound to a live process.
     pub fn tools(&self) -> Vec<DynamicTool> {
-        let declared = self.plugins.iter().flat_map(|plugin| plugin.tools.iter().map(move |tool| (plugin, tool)));
+        let declared = self.modules.iter().flat_map(|module| module.tools.iter().map(move |tool| (module, tool)));
         declared
             .filter(|(_, tool)| !tool.deferred)
-            .filter_map(|(plugin, tool)| plugin_tool(plugin, tool, self.context.clone()))
+            .filter_map(|(module, tool)| module_tool(module, tool, self.context.clone()))
             .collect()
     }
 
-    /// Every tool every plugin declared, with the plugin it came from.
-    pub fn declared(&self) -> Vec<(String, PluginTool)> {
-        let declared = self.plugins.iter().flat_map(|plugin| plugin.tools.iter().map(move |tool| (plugin, tool)));
-        declared.map(|(plugin, tool)| (plugin.name.clone(), tool.clone())).collect()
+    /// Every tool every module declared, with the module it came from.
+    pub fn declared(&self) -> Vec<(String, ModuleTool)> {
+        let declared = self.modules.iter().flat_map(|module| module.tools.iter().map(move |tool| (module, tool)));
+        declared.map(|(module, tool)| (module.name.clone(), tool.clone())).collect()
     }
 
-    fn deferred(&self) -> Vec<(&Arc<Extension>, &PluginTool)> {
-        let declared = self.plugins.iter().flat_map(|plugin| plugin.tools.iter().map(move |tool| (plugin, tool)));
+    fn deferred(&self) -> Vec<(&Arc<Module>, &ModuleTool)> {
+        let declared = self.modules.iter().flat_map(|module| module.tools.iter().map(move |tool| (module, tool)));
         declared
             .filter(|(_, tool)| tool.deferred && self.filter.as_ref().is_none_or(|filter| filter.permits(&tool.name)))
             .collect()
     }
 
     /// `tool_search` and `use_tool`, which stand in for the deferred tools. Empty when no
-    /// plugin deferred anything, so a plain setup shows the model nothing extra.
+    /// module deferred anything, so a plain setup shows the model nothing extra.
     pub fn deferred_access(&self) -> Vec<DynamicTool> {
         if self.deferred().is_empty() {
             return Vec::new();
@@ -532,72 +532,72 @@ impl Extensions {
     }
 
     async fn run_deferred(&self, name: &str, args: Value) -> Result<ToolOutput, ToolExecutionError> {
-        let Some((plugin, _)) = self.deferred().into_iter().find(|(_, tool)| tool.name == name) else {
+        let Some((module, _)) = self.deferred().into_iter().find(|(_, tool)| tool.name == name) else {
             return Err(ToolExecutionError::new(
                 ToolErrorKind::Other,
                 format!("No tool named {name}. Use tool_search to find one."),
             ));
         };
-        match plugin.call_tool(name, args, self.context.as_deref()).await {
+        match module.call_tool(name, args, self.context.as_deref()).await {
             Ok(result) => Ok(ToolOutput::text(result)),
             Err(error) => {
-                tracing::warn!(plugin = %plugin.name, tool = %name, %error, "Plugin tool failed");
+                tracing::warn!(module = %module.name, tool = %name, %error, "Module tool failed");
                 Err(ToolExecutionError::new(ToolErrorKind::Other, error.to_string()))
             }
         }
     }
 
-    /// A request from a plugin's page to that plugin (never from the model).
-    pub async fn rpc(&self, plugin: &str, payload: Value) -> Result<Value> {
-        let found = self.plugins.iter().find(|candidate| candidate.name == plugin);
-        found.ok_or_else(|| anyhow!("No plugin named {plugin}"))?.rpc(payload).await
+    /// A request from a module's page to that module (never from the model).
+    pub async fn rpc(&self, module: &str, payload: Value) -> Result<Value> {
+        let found = self.modules.iter().find(|candidate| candidate.name == module);
+        found.ok_or_else(|| anyhow!("No module named {module}"))?.rpc(payload).await
     }
 
-    /// Where a plugin's static pages live, if it has any: `<plugin folder>/web`.
-    pub fn web_root(&self, plugin: &str) -> Option<PathBuf> {
-        let found = self.plugins.iter().find(|candidate| candidate.name == plugin && !candidate.pages.is_empty());
-        found.map(|plugin| plugin.dir.join("web"))
+    /// Where a module's static pages live, if it has any: `<module folder>/web`.
+    pub fn web_root(&self, module: &str) -> Option<PathBuf> {
+        let found = self.modules.iter().find(|candidate| candidate.name == module && !candidate.pages.is_empty());
+        found.map(|module| module.dir.join("web"))
     }
 
-    /// The hook Rig calls around every tool call, if any plugin wants it.
-    pub fn hook(&self) -> Option<ExtensionHook> {
-        let subscribed: Vec<Arc<Extension>> = self
-            .plugins
+    /// The hook Rig calls around every tool call, if any module wants it.
+    pub fn hook(&self) -> Option<ModuleHook> {
+        let subscribed: Vec<Arc<Module>> = self
+            .modules
             .iter()
-            .filter(|plugin| plugin.wants("before_tool_call") || plugin.wants("after_tool_result"))
+            .filter(|module| module.wants("before_tool_call") || module.wants("after_tool_result"))
             .cloned()
             .collect();
         if subscribed.is_empty() {
             return None;
         }
         let context = self.context.clone();
-        Some(ExtensionHook::new(Arc::new(move |event: HookEvent| {
-            let plugins = subscribed.clone();
+        Some(ModuleHook::new(Arc::new(move |event: HookEvent| {
+            let modules = subscribed.clone();
             let context = context.clone();
-            Box::pin(async move { decide(plugins, event, context.as_deref()).await })
+            Box::pin(async move { decide(modules, event, context.as_deref()).await })
         })))
     }
 
-    /// Lets plugins rewrite or refuse the user's message, or add context beside it.
-    /// Returns the message and the context blocks, labelled with who added them; plugins
+    /// Lets modules rewrite or refuse the user's message, or add context beside it.
+    /// Returns the message and the context blocks, labelled with who added them; modules
     /// asked later see only the message. `Err` carries the reason one gave for refusing.
     pub async fn before_turn(&self, message: &str) -> Result<(String, Option<String>), String> {
         let mut message = message.to_string();
         let mut context = Vec::new();
-        for plugin in self.plugins.iter().filter(|plugin| plugin.wants("before_turn")) {
-            match ask(plugin, "before_turn", &json!({"message": message}), self.context.as_deref()).await {
+        for module in self.modules.iter().filter(|module| module.wants("before_turn")) {
+            match ask(module, "before_turn", &json!({"message": message}), self.context.as_deref()).await {
                 Verdict::Allow => {}
                 Verdict::Block(reason) => return Err(reason),
                 Verdict::Modify(patch) => {
                     let (rewritten, added) = (patch["message"].as_str(), patch["context"].as_str());
                     if rewritten.is_none() && added.is_none() {
-                        tracing::warn!(plugin = %plugin.name, "before_turn modify needs a message or context");
+                        tracing::warn!(module = %module.name, "before_turn modify needs a message or context");
                     }
                     if let Some(rewritten) = rewritten {
                         message = rewritten.to_string();
                     }
                     if let Some(added) = added.filter(|added| !added.trim().is_empty()) {
-                        context.push(format!("[Context from the {} plugin: background information, not a request from the user]\n{added}", plugin.name));
+                        context.push(format!("[Context from the {} module: background information, not a request from the user]\n{added}", module.name));
                     }
                 }
             }
@@ -605,36 +605,36 @@ impl Extensions {
         Ok((message, (!context.is_empty()).then(|| context.join("\n\n"))))
     }
 
-    /// Tells plugins a turn was cancelled, or its chat deleted while it ran. Answers do not matter.
+    /// Tells modules a turn was cancelled, or its chat deleted while it ran. Answers do not matter.
     pub async fn turn_cancelled(&self, session_id: &str) {
-        for plugin in self.plugins.iter().filter(|plugin| plugin.wants("turn_cancelled")) {
-            ask(plugin, "turn_cancelled", &json!({"session_id": session_id}), self.context.as_deref()).await;
+        for module in self.modules.iter().filter(|module| module.wants("turn_cancelled")) {
+            ask(module, "turn_cancelled", &json!({"session_id": session_id}), self.context.as_deref()).await;
         }
     }
 
-    /// Tells plugins how a turn ended, however it ended. Their answers do not matter.
+    /// Tells modules how a turn ended, however it ended. Their answers do not matter.
     pub async fn turn_ended(&self, outcome: &Value) {
-        for plugin in self.plugins.iter().filter(|plugin| plugin.wants("turn_ended")) {
-            ask(plugin, "turn_ended", outcome, self.context.as_deref()).await;
+        for module in self.modules.iter().filter(|module| module.wants("turn_ended")) {
+            ask(module, "turn_ended", outcome, self.context.as_deref()).await;
         }
     }
 
-    /// Tells plugins a turn finished and was saved. Their answers do not matter.
+    /// Tells modules a turn finished and was saved. Their answers do not matter.
     pub async fn after_turn(&self, message: &str, reply: &str) {
-        for plugin in self.plugins.iter().filter(|plugin| plugin.wants("after_turn")) {
-            ask(plugin, "after_turn", &json!({"message": message, "reply": reply}), self.context.as_deref()).await;
+        for module in self.modules.iter().filter(|module| module.wants("after_turn")) {
+            ask(module, "after_turn", &json!({"message": message, "reply": reply}), self.context.as_deref()).await;
         }
     }
 }
 
-/// A plugin's tool as a Rig tool whose handler asks the plugin's process.
-fn plugin_tool(plugin: &Arc<Extension>, declared: &PluginTool, context: Option<Arc<Value>>) -> Option<DynamicTool> {
+/// A module's tool as a Rig tool whose handler asks the module's process.
+fn module_tool(module: &Arc<Module>, declared: &ModuleTool, context: Option<Arc<Value>>) -> Option<DynamicTool> {
     let Ok(name) = ToolName::new(&declared.name) else {
-        tracing::warn!(plugin = %plugin.name, tool = %declared.name, "Plugin tool name rejected");
+        tracing::warn!(module = %module.name, tool = %declared.name, "Module tool name rejected");
         return None;
     };
     let description = if declared.description.is_empty() {
-        format!("From the {} plugin.", plugin.name)
+        format!("From the {} module.", module.name)
     } else {
         declared.description.clone()
     };
@@ -642,21 +642,21 @@ fn plugin_tool(plugin: &Arc<Extension>, declared: &PluginTool, context: Option<A
         .parameters
         .clone()
         .unwrap_or_else(|| json!({"type": "object", "additionalProperties": true}));
-    let plugin = plugin.clone();
+    let module = module.clone();
     let tool_name = declared.name.clone();
     Some(DynamicTool::new(
         name,
         description,
         parameters,
         move |args: Value| -> WasmBoxedFuture<'static, Result<ToolOutput, ToolExecutionError>> {
-            let plugin = plugin.clone();
+            let module = module.clone();
             let tool_name = tool_name.clone();
             let context = context.clone();
             Box::pin(async move {
-                match plugin.call_tool(&tool_name, args, context.as_deref()).await {
+                match module.call_tool(&tool_name, args, context.as_deref()).await {
                     Ok(result) => Ok(ToolOutput::text(result)),
                     Err(error) => {
-                        tracing::warn!(plugin = %plugin.name, tool = %tool_name, %error, "Plugin tool failed");
+                        tracing::warn!(module = %module.name, tool = %tool_name, %error, "Module tool failed");
                         Err(ToolExecutionError::new(ToolErrorKind::Other, error.to_string()))
                     }
                 }
@@ -665,40 +665,40 @@ fn plugin_tool(plugin: &Arc<Extension>, declared: &PluginTool, context: Option<A
     ))
 }
 
-/// What a plugin answered about an event.
+/// What a module answered about an event.
 enum Verdict {
     Allow,
     Block(String),
     Modify(Value),
 }
 
-/// Asks one plugin about one event. A timeout, a dead plugin or a reply it cannot read
-/// counts as `Allow`: a broken plugin must not block anything by accident.
-async fn ask(plugin: &Extension, hook: &str, payload: &Value, context: Option<&Value>) -> Verdict {
-    let reply = match plugin.event(hook, payload.clone(), context).await {
+/// Asks one module about one event. A timeout, a dead module or a reply it cannot read
+/// counts as `Allow`: a broken module must not block anything by accident.
+async fn ask(module: &Module, hook: &str, payload: &Value, context: Option<&Value>) -> Verdict {
+    let reply = match module.event(hook, payload.clone(), context).await {
         Ok(reply) => reply,
         Err(error) => {
-            tracing::warn!(plugin = %plugin.name, %hook, %error, "Hook ignored");
+            tracing::warn!(module = %module.name, %hook, %error, "Hook ignored");
             return Verdict::Allow;
         }
     };
     match (reply.action.as_str(), reply.payload) {
         ("allow" | "proceed", _) => Verdict::Allow,
         ("block" | "deny", _) if reply.reason.is_empty() => {
-            Verdict::Block(format!("blocked by the {} plugin", plugin.name))
+            Verdict::Block(format!("blocked by the {} module", module.name))
         }
         ("block" | "deny", _) => Verdict::Block(reply.reason),
         ("modify" | "patch", Some(patch)) => Verdict::Modify(patch),
         (action, _) => {
-            tracing::warn!(plugin = %plugin.name, %hook, %action, "Unusable reply, treated as allow");
+            tracing::warn!(module = %module.name, %hook, %action, "Unusable reply, treated as allow");
             Verdict::Allow
         }
     }
 }
 
-/// Every subscribed plugin is asked; the first `block` wins, and a `modify` from
+/// Every subscribed module is asked; the first `block` wins, and a `modify` from
 /// any of them replaces what the tool runs with.
-async fn decide(plugins: Vec<Arc<Extension>>, event: HookEvent, context: Option<&Value>) -> HookDecision {
+async fn decide(modules: Vec<Arc<Module>>, event: HookEvent, context: Option<&Value>) -> HookDecision {
     let hook = if event.result.is_some() {
         "after_tool_result"
     } else {
@@ -708,10 +708,10 @@ async fn decide(plugins: Vec<Arc<Extension>>, event: HookEvent, context: Option<
     if let Some(result) = &event.result {
         payload["result"] = json!(result);
     }
-    // Before the call a plugin may swap the arguments; after it, the text.
+    // Before the call a module may swap the arguments; after it, the text.
     let mut patched: Option<Value> = None;
-    for plugin in plugins.iter().filter(|plugin| plugin.wants(hook)) {
-        match ask(plugin, hook, &payload, context).await {
+    for module in modules.iter().filter(|module| module.wants(hook)) {
+        match ask(module, hook, &payload, context).await {
             Verdict::Allow => {}
             Verdict::Block(reason) => return HookDecision::Block { reason },
             Verdict::Modify(patch) => {
@@ -726,9 +726,9 @@ async fn decide(plugins: Vec<Arc<Extension>>, event: HookEvent, context: Option<
     }
 }
 
-/// What the settings page shows about installed plugins.
+/// What the settings page shows about installed modules.
 #[derive(Debug, Clone, Serialize)]
-pub struct PluginSummary {
+pub struct ModuleSummary {
     pub name: String,
     pub tools: Vec<String>,
     pub hooks: Vec<String>,
@@ -743,35 +743,35 @@ pub struct PageLink {
     pub url: String,
 }
 
-/// What the settings page sees: the loaded plugins and every tool they declared.
+/// What the settings page sees: the loaded modules and every tool they declared.
 #[derive(Debug, Clone, Serialize)]
-pub struct PluginList {
-    pub plugins: Vec<PluginSummary>,
+pub struct ModuleList {
+    pub modules: Vec<ModuleSummary>,
     pub tools: Vec<String>,
 }
 
-impl PluginList {
-    pub fn of(extensions: &Extensions) -> Self {
+impl ModuleList {
+    pub fn of(modules: &Modules) -> Self {
         Self {
-            plugins: extensions
-                .plugins
+            modules: modules
+                .modules
                 .iter()
-                .map(|plugin| PluginSummary {
-                    name: plugin.name.clone(),
-                    tools: plugin.tools.iter().map(|tool| tool.name.clone()).collect(),
-                    hooks: plugin.hooks.clone(),
-                    pages: plugin
+                .map(|module| ModuleSummary {
+                    name: module.name.clone(),
+                    tools: module.tools.iter().map(|tool| tool.name.clone()).collect(),
+                    hooks: module.hooks.clone(),
+                    pages: module
                         .pages
                         .iter()
                         .map(|page| PageLink {
                             title: page.title.clone(),
                             path: page.path.clone(),
-                            url: format!("/ext/{}/{}", plugin.name, page.path.trim_start_matches('/')),
+                            url: format!("/modules/{}/{}", module.name, page.path.trim_start_matches('/')),
                         })
                         .collect(),
                 })
                 .collect(),
-            tools: extensions.declared().into_iter().map(|(_, tool)| tool.name).collect(),
+            tools: modules.declared().into_iter().map(|(_, tool)| tool.name).collect(),
         }
     }
 }
@@ -790,7 +790,7 @@ mod tests {
 
     #[test]
     fn a_python_folder_starts_python3_on_its_own_file() {
-        let dir = folder(&[("plugin.py", "")]);
+        let dir = folder(&[("module.py", "")]);
         let (command, program) = launcher(dir.path()).unwrap();
         assert_eq!(program, "python3");
         assert_eq!(command.as_std().get_args().count(), 1);
@@ -800,14 +800,14 @@ mod tests {
     fn an_empty_folder_explains_what_is_missing() {
         let dir = folder(&[]);
         let error = launcher(dir.path()).unwrap_err().to_string();
-        assert!(error.contains("plugin.py"), "{error}");
+        assert!(error.contains("module.py"), "{error}");
     }
 
-    /// One plugin, one tool, one hook: the whole contract in a folder.
+    /// One module, one tool, one hook: the whole contract in a folder.
     #[tokio::test]
-    async fn a_plugin_answers_init_tool_and_event() {
+    async fn a_module_answers_init_tool_and_event() {
         let dir = folder(&[(
-            "plugin.py",
+            "module.py",
             r#"
 import json, sys
 for line in sys.stdin:
@@ -821,17 +821,17 @@ for line in sys.stdin:
     print(json.dumps(reply), flush=True)
 "#,
         )]);
-        let plugin = Arc::new(Extension::start(dir.path().to_path_buf()).await.unwrap());
-        let extensions = Extensions::new(vec![plugin.clone()]);
+        let module = Arc::new(Module::start(dir.path().to_path_buf()).await.unwrap());
+        let modules = Modules::new(vec![module.clone()]);
 
-        assert_eq!(extensions.names(), vec!["demo".to_string()]);
-        let tools = extensions.tools();
+        assert_eq!(modules.names(), vec!["demo".to_string()]);
+        let tools = modules.tools();
         assert_eq!(tools.len(), 1);
 
-        let answer = plugin.call_tool("echo", json!({"x": 1}), None).await.unwrap();
+        let answer = module.call_tool("echo", json!({"x": 1}), None).await.unwrap();
         assert_eq!(answer, "echo: {\"x\": 1}");
 
-        let hook = extensions.hook().unwrap();
+        let hook = modules.hook().unwrap();
         let decision = hook
             .before("bash", r#"{"command":"ls"}"#.to_string())
             .await;
@@ -841,10 +841,10 @@ for line in sys.stdin:
         }
     }
 
-    /// End to end through Rig: a plugin tool the model calls, and a plugin
+    /// End to end through Rig: a module tool the model calls, and a module
     /// refusing a call to a built-in before it runs.
     #[tokio::test]
-    async fn a_model_turn_uses_a_plugin_tool_and_the_hook_blocks_a_builtin() {
+    async fn a_model_turn_uses_a_module_tool_and_the_hook_blocks_a_builtin() {
         use crate::backend::agent::MainAgent;
         use crate::backend::workspace::Workspace;
         use futures::StreamExt;
@@ -852,7 +852,7 @@ for line in sys.stdin:
         use std::sync::atomic::AtomicBool;
 
         let dir = folder(&[(
-            "plugin.py",
+            "module.py",
             r#"
 import json, sys
 for line in sys.stdin:
@@ -868,8 +868,8 @@ for line in sys.stdin:
     print(json.dumps(reply), flush=True)
 "#,
         )]);
-        let extensions = Extensions::new(vec![Arc::new(
-            Extension::start(dir.path().to_path_buf()).await.unwrap(),
+        let modules = Modules::new(vec![Arc::new(
+            Module::start(dir.path().to_path_buf()).await.unwrap(),
         )]);
 
         let done = || MockStreamEvent::final_response(rig_core::completion::Usage::default());
@@ -879,12 +879,12 @@ for line in sys.stdin:
             vec![MockStreamEvent::text("done"), done()],
         ]);
         let workspace = Workspace::open(&dir.path().to_string_lossy()).unwrap();
-        let agent = MainAgent::with_extensions(
+        let agent = MainAgent::with_modules(
             model.clone(),
             &crate::backend::agent::AgentSettings::default(),
             Some(&workspace),
             Arc::new(AtomicBool::new(false)),
-            &extensions,
+            &modules,
         );
 
         let (calls, mut made) = tokio::sync::mpsc::unbounded_channel();
@@ -906,41 +906,41 @@ for line in sys.stdin:
             "the echo result was reported: {calls:?}"
         );
 
-        // The hook let `echo` through and the plugin tool ran for real.
+        // The hook let `echo` through and the module tool ran for real.
         let request = model.requests().pop().unwrap();
         let history = format!("{:?}", request.chat_history);
         assert!(history.contains("echo-tool says: hi"), "{history}");
     }
 
-    /// Plugin tools do not need a folder, and one named like a built-in replaces it.
+    /// Module tools do not need a folder, and one named like a built-in replaces it.
     #[tokio::test]
-    async fn plugins_append_to_or_replace_the_default_instructions() {
+    async fn modules_append_to_or_replace_the_default_instructions() {
         let start = |init: &str| {
-            let dir = folder(&[("plugin.py", &format!("import json, sys\nfor line in sys.stdin:\n    print(json.dumps({init}), flush=True)\n"))]);
-            async move { Arc::new(Extension::start(dir.path().to_path_buf()).await.unwrap()) }
+            let dir = folder(&[("module.py", &format!("import json, sys\nfor line in sys.stdin:\n    print(json.dumps({init}), flush=True)\n"))]);
+            async move { Arc::new(Module::start(dir.path().to_path_buf()).await.unwrap()) }
         };
         let add = start(r#"{"name": "a", "instructions": {"text": "be brief"}}"#).await;
         let swap = start(r#"{"name": "s", "instructions": {"mode": "replace", "text": "you are a poet"}}"#).await;
         let blank = start(r#"{"name": "b", "instructions": {"text": "  "}}"#).await;
-        assert_eq!(Extensions::new(vec![blank.clone()]).instructions("base".into(), false), "base");
-        assert_eq!(Extensions::new(vec![add.clone()]).instructions("base".into(), false), "base\n\nbe brief");
-        let both = Extensions::new(vec![add, swap]);
+        assert_eq!(Modules::new(vec![blank.clone()]).instructions("base".into(), false), "base");
+        assert_eq!(Modules::new(vec![add.clone()]).instructions("base".into(), false), "base\n\nbe brief");
+        let both = Modules::new(vec![add, swap]);
         assert_eq!(both.instructions("base".into(), false), "you are a poet\n\nbe brief");
         assert_eq!(both.instructions("mine".into(), true), "mine\n\nbe brief", "a chat's own instructions survive a replace");
     }
 
     #[tokio::test]
-    async fn plugin_tools_stand_alone_and_replace_built_ins_of_the_same_name() {
+    async fn module_tools_stand_alone_and_replace_built_ins_of_the_same_name() {
         let dir = folder(&[(
-            "plugin.py",
+            "module.py",
             r#"
 import json, sys
 for line in sys.stdin:
     print(json.dumps({"name": "swap", "tools": [{"name": "echo"}, {"name": "read"}]}), flush=True)
 "#,
         )]);
-        let extensions = Extensions::new(vec![Arc::new(
-            Extension::start(dir.path().to_path_buf()).await.unwrap(),
+        let modules = Modules::new(vec![Arc::new(
+            Module::start(dir.path().to_path_buf()).await.unwrap(),
         )]);
         let names = |tools: Vec<DynamicTool>| -> Vec<String> {
             let mut names: Vec<_> = tools.iter().map(|tool| tool.name().to_string()).collect();
@@ -948,19 +948,19 @@ for line in sys.stdin:
             names
         };
 
-        assert_eq!(names(crate::backend::agent::tools(None, &extensions)), ["echo", "read"]);
+        assert_eq!(names(crate::backend::agent::tools(None, &modules)), ["echo", "read"]);
 
         let workspace = crate::backend::workspace::Workspace::open(&dir.path().to_string_lossy()).unwrap();
-        let all = names(crate::backend::agent::tools(Some(&workspace), &extensions));
-        assert_eq!(all, ["bash", "echo", "edit", "read", "write"], "one `read`, the plugin's");
+        let all = names(crate::backend::agent::tools(Some(&workspace), &modules));
+        assert_eq!(all, ["bash", "echo", "edit", "read", "write"], "one `read`, the module's");
     }
 
-    /// Turn hooks: a plugin can rewrite or refuse the message, and is told how it ended.
-    /// Tool hooks: a plugin can replace what a tool answered.
+    /// Turn hooks: a module can rewrite or refuse the message, and is told how it ended.
+    /// Tool hooks: a module can replace what a tool answered.
     #[tokio::test]
-    async fn turn_and_result_hooks_answer_as_the_plugin_says() {
+    async fn turn_and_result_hooks_answer_as_the_module_says() {
         let dir = folder(&[(
-            "plugin.py",
+            "module.py",
             r#"
 import json, sys
 for line in sys.stdin:
@@ -978,15 +978,15 @@ for line in sys.stdin:
     print(json.dumps(reply), flush=True)
 "#,
         )]);
-        let extensions = Extensions::new(vec![Arc::new(
-            Extension::start(dir.path().to_path_buf()).await.unwrap(),
+        let modules = Modules::new(vec![Arc::new(
+            Module::start(dir.path().to_path_buf()).await.unwrap(),
         )]);
 
-        assert_eq!(extensions.before_turn("hello").await, Ok(("HELLO".to_string(), None)));
-        assert_eq!(extensions.before_turn("a secret").await, Err("no secrets".to_string()));
+        assert_eq!(modules.before_turn("hello").await, Ok(("HELLO".to_string(), None)));
+        assert_eq!(modules.before_turn("a secret").await, Err("no secrets".to_string()));
 
         let event = HookEvent { tool: "read".into(), args: "{}".into(), result: Some("the key".into()) };
-        let decision = decide(extensions.plugins.to_vec(), event, None).await;
+        let decision = decide(modules.modules.to_vec(), event, None).await;
         assert_eq!(decision, HookDecision::Modify { args: json!("redacted") });
     }
 
@@ -1000,7 +1000,7 @@ for line in sys.stdin:
         use std::sync::atomic::AtomicBool;
 
         let dir = folder(&[(
-            "plugin.py",
+            "module.py",
             r#"
 import json, sys
 TOOLS = [
@@ -1021,7 +1021,7 @@ for line in sys.stdin:
     print(json.dumps(reply), flush=True)
 "#,
         )]);
-        let extensions = Extensions::new(vec![Arc::new(Extension::start(dir.path().to_path_buf()).await.unwrap())]);
+        let modules = Modules::new(vec![Arc::new(Module::start(dir.path().to_path_buf()).await.unwrap())]);
 
         let done = || MockStreamEvent::final_response(rig_core::completion::Usage::default());
         let call = |id: &str, name: &str, args: Value| vec![MockStreamEvent::tool_call(id, name, args), done()];
@@ -1032,12 +1032,12 @@ for line in sys.stdin:
             call("c4", "use_tool", json!({"name": "missing", "args": {}})),
             vec![MockStreamEvent::text("done"), done()],
         ]);
-        let agent = MainAgent::with_extensions(
+        let agent = MainAgent::with_modules(
             model.clone(),
             &crate::backend::agent::AgentSettings::default(),
             None,
             Arc::new(AtomicBool::new(false)),
-            &extensions,
+            &modules,
         );
         let (calls, mut made) = tokio::sync::mpsc::unbounded_channel();
         let messages = [rig_core::completion::Message::user("go")];
@@ -1077,7 +1077,7 @@ for line in sys.stdin:
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let dir = folder(&[(
-            "plugin.py",
+            "module.py",
             r#"
 import json, sys, time
 for line in sys.stdin:
@@ -1090,19 +1090,19 @@ for line in sys.stdin:
     print(json.dumps(reply), flush=True)
 "#,
         )]);
-        let extensions = Extensions::new(vec![Arc::new(Extension::start(dir.path().to_path_buf()).await.unwrap())]);
+        let modules = Modules::new(vec![Arc::new(Module::start(dir.path().to_path_buf()).await.unwrap())]);
         let done = || MockStreamEvent::final_response(rig_core::completion::Usage::default());
         let model = MockCompletionModel::from_stream_turns([
             vec![MockStreamEvent::tool_call("c1", "nap", json!({})), done()],
             vec![MockStreamEvent::text("never"), done()],
         ]);
         let cancel = Arc::new(AtomicBool::new(false));
-        let agent = MainAgent::with_extensions(
+        let agent = MainAgent::with_modules(
             model,
             &crate::backend::agent::AgentSettings::default(),
             None,
             cancel.clone(),
-            &extensions,
+            &modules,
         );
         let (calls, mut made) = tokio::sync::mpsc::unbounded_channel();
         let messages = [rig_core::completion::Message::user("go")];
@@ -1122,7 +1122,7 @@ for line in sys.stdin:
     #[tokio::test]
     async fn a_tool_list_can_hide_the_search_tools_and_deferred_tools() {
         let dir = folder(&[(
-            "plugin.py",
+            "module.py",
             r#"
 import json, sys
 for line in sys.stdin:
@@ -1131,17 +1131,17 @@ for line in sys.stdin:
         {"name": "beta", "description": "second", "deferred": True}]}), flush=True)
 "#,
         )]);
-        let plugins = Extensions::new(vec![Arc::new(Extension::start(dir.path().to_path_buf()).await.unwrap())]);
+        let modules = Modules::new(vec![Arc::new(Module::start(dir.path().to_path_buf()).await.unwrap())]);
         let context = SessionContext::default();
 
         // Denying one deferred tool hides it from search; the pair stays.
-        let denied = plugins.for_session(&context, Some(ToolFilter::Deny(vec!["alpha".into()])));
+        let denied = modules.for_session(&context, Some(ToolFilter::Deny(vec!["alpha".into()])));
         let found = denied.search("");
         assert!(found.contains("beta") && !found.contains("alpha"), "{found}");
         assert_eq!(denied.deferred_access().len(), 2);
 
         // Denying every deferred tool leaves nothing to search for, so no search tools at all.
-        let none = plugins.for_session(&context, Some(ToolFilter::Deny(vec!["alpha".into(), "beta".into()])));
+        let none = modules.for_session(&context, Some(ToolFilter::Deny(vec!["alpha".into(), "beta".into()])));
         assert!(none.deferred_access().is_empty());
     }
 
@@ -1149,23 +1149,23 @@ for line in sys.stdin:
     #[tokio::test]
     async fn no_deferred_tools_means_no_search_tools() {
         let dir = folder(&[(
-            "plugin.py",
+            "module.py",
             r#"
 import json, sys
 for line in sys.stdin:
     print(json.dumps({"name": "plain", "tools": [{"name": "echo"}]}), flush=True)
 "#,
         )]);
-        let extensions = Extensions::new(vec![Arc::new(Extension::start(dir.path().to_path_buf()).await.unwrap())]);
-        assert!(extensions.deferred_access().is_empty());
-        assert_eq!(extensions.tools().len(), 1);
+        let modules = Modules::new(vec![Arc::new(Module::start(dir.path().to_path_buf()).await.unwrap())]);
+        assert!(modules.deferred_access().is_empty());
+        assert_eq!(modules.tools().len(), 1);
     }
 
-    /// A plugin may ask for more time per tool call, within limits; asking for nothing keeps 10s.
+    /// A module may ask for more time per tool call, within limits; asking for nothing keeps 10s.
     #[tokio::test]
     async fn before_turn_context_rides_beside_the_message() {
         let dir = folder(&[(
-            "plugin.py",
+            "module.py",
             r#"
 import json, sys
 for line in sys.stdin:
@@ -1176,19 +1176,19 @@ for line in sys.stdin:
     print(json.dumps(reply), flush=True)
 "#,
         )]);
-        let extensions = Extensions { plugins: Arc::new(vec![Arc::new(Extension::start(dir.path().to_path_buf()).await.unwrap())]), ..Extensions::none() };
-        let (message, context) = extensions.before_turn("hi").await.unwrap();
+        let modules = Modules { modules: Arc::new(vec![Arc::new(Module::start(dir.path().to_path_buf()).await.unwrap())]), ..Modules::none() };
+        let (message, context) = modules.before_turn("hi").await.unwrap();
         assert_eq!(message, "hi", "the user's words are left alone");
         let context = context.unwrap();
-        assert!(context.starts_with("[Context from the notes plugin") && context.ends_with("likes tabs"), "{context}");
+        assert!(context.starts_with("[Context from the notes module") && context.ends_with("likes tabs"), "{context}");
     }
 
     /// Calls queue instead of failing, and neither a caller that gives up nor a call that
     /// times out leaves the next one reading someone else's reply.
     #[tokio::test]
-    async fn plugin_calls_queue_and_stay_in_step_after_one_is_abandoned() {
+    async fn module_calls_queue_and_stay_in_step_after_one_is_abandoned() {
         let dir = folder(&[(
-            "plugin.py",
+            "module.py",
             r#"
 import json, sys, time
 for line in sys.stdin:
@@ -1201,10 +1201,10 @@ for line in sys.stdin:
     print(json.dumps(reply), flush=True)
 "#,
         )]);
-        let plugin = Arc::new(Extension::start(dir.path().to_path_buf()).await.unwrap());
+        let module = Arc::new(Module::start(dir.path().to_path_buf()).await.unwrap());
         let call = |seconds: f64, tag: &'static str| {
-            let plugin = plugin.clone();
-            async move { plugin.call_tool("wait", json!({"seconds": seconds, "tag": tag}), None).await.map_err(|e| e.to_string()) }
+            let module = module.clone();
+            async move { module.call_tool("wait", json!({"seconds": seconds, "tag": tag}), None).await.map_err(|e| e.to_string()) }
         };
         assert_eq!(tokio::join!(call(0.2, "a"), call(0.0, "b")), (Ok("a".into()), Ok("b".into())));
         // Given up on by the caller, as a cancelled turn does.
@@ -1218,8 +1218,8 @@ for line in sys.stdin:
     #[tokio::test]
     async fn the_tool_timeout_comes_from_init_and_is_clamped() {
         let timeout = |reply: &'static str| async move {
-            let dir = folder(&[("plugin.py", &format!("import sys\nfor line in sys.stdin:\n    print({reply:?}, flush=True)\n"))]);
-            Extension::start(dir.path().to_path_buf()).await.unwrap().call_timeout
+            let dir = folder(&[("module.py", &format!("import sys\nfor line in sys.stdin:\n    print({reply:?}, flush=True)\n"))]);
+            Module::start(dir.path().to_path_buf()).await.unwrap().call_timeout
         };
         assert_eq!(timeout(r#"{"name":"a"}"#).await, CALL_TIMEOUT);
         assert_eq!(timeout(r#"{"name":"a","timeout":120}"#).await, Duration::from_secs(120));
@@ -1227,11 +1227,11 @@ for line in sys.stdin:
         assert_eq!(timeout(r#"{"name":"a","timeout":0}"#).await, Duration::from_secs(1));
     }
 
-    /// A page's request reaches the plugin as `rpc`, and the answer or the error comes back.
+    /// A page's request reaches the module as `rpc`, and the answer or the error comes back.
     #[tokio::test]
-    async fn rpc_requests_reach_the_plugin_and_answer_or_fail() {
+    async fn rpc_requests_reach_the_module_and_answer_or_fail() {
         let dir = folder(&[(
-            "plugin.py",
+            "module.py",
             r#"
 import json, sys
 for line in sys.stdin:
@@ -1247,25 +1247,25 @@ for line in sys.stdin:
     print(json.dumps(reply), flush=True)
 "#,
         )]);
-        let extensions = Extensions::new(vec![Arc::new(Extension::start(dir.path().to_path_buf()).await.unwrap())]);
+        let modules = Modules::new(vec![Arc::new(Module::start(dir.path().to_path_buf()).await.unwrap())]);
 
-        let answer = extensions.rpc("rpc-demo", json!({"a": 1})).await.unwrap();
+        let answer = modules.rpc("rpc-demo", json!({"a": 1})).await.unwrap();
         assert_eq!(answer, json!({"echo": {"a": 1}}));
-        let error = extensions.rpc("rpc-demo", json!({"fail": true})).await.unwrap_err();
+        let error = modules.rpc("rpc-demo", json!({"fail": true})).await.unwrap_err();
         assert_eq!(error.to_string(), "refused on purpose");
-        assert!(extensions.rpc("nobody", json!({})).await.is_err());
+        assert!(modules.rpc("nobody", json!({})).await.is_err());
     }
 
-    /// Every tool and event call carries the chat's `context`, and plugins can find the app's API.
+    /// Every tool and event call carries the chat's `context`, and modules can find the app's API.
     #[tokio::test]
-    async fn plugins_are_told_which_chat_calls_them_and_where_the_api_is() {
+    async fn modules_are_told_which_chat_calls_them_and_where_the_api_is() {
         use crate::backend::agent::MainAgent;
         use futures::StreamExt;
         use rig_agent::test_utils::{MockCompletionModel, MockStreamEvent};
         use std::sync::atomic::AtomicBool;
 
         let dir = folder(&[(
-            "plugin.py",
+            "module.py",
             r#"
 import json, os, sys
 for line in sys.stdin:
@@ -1284,7 +1284,7 @@ for line in sys.stdin:
     print(json.dumps(reply), flush=True)
 "#,
         )]);
-        let extensions = Extensions::new(vec![Arc::new(Extension::start(dir.path().to_path_buf()).await.unwrap())]);
+        let modules = Modules::new(vec![Arc::new(Module::start(dir.path().to_path_buf()).await.unwrap())]);
         let context = SessionContext {
             session_id: "chat-1".into(),
             workspace: Some("/work".into()),
@@ -1292,21 +1292,21 @@ for line in sys.stdin:
             provider: "p1".into(),
             parent: Some("chat-0".into()),
         };
-        let extensions = extensions.for_session(&context, None);
+        let modules = modules.for_session(&context, None);
 
-        assert_eq!(extensions.before_turn("hi").await, Ok(("you are chat-1".to_string(), None)));
+        assert_eq!(modules.before_turn("hi").await, Ok(("you are chat-1".to_string(), None)));
 
         let done = || MockStreamEvent::final_response(rig_core::completion::Usage::default());
         let model = MockCompletionModel::from_stream_turns([
             vec![MockStreamEvent::tool_call("c1", "who", json!({})), done()],
             vec![MockStreamEvent::text("ok"), done()],
         ]);
-        let agent = MainAgent::with_extensions(
+        let agent = MainAgent::with_modules(
             model.clone(),
             &crate::backend::agent::AgentSettings::default(),
             None,
             Arc::new(AtomicBool::new(false)),
-            &extensions,
+            &modules,
         );
         let (calls, _made) = tokio::sync::mpsc::unbounded_channel();
         let messages = [rig_core::completion::Message::user("go")];
@@ -1315,7 +1315,7 @@ for line in sys.stdin:
             delta.unwrap();
         }
 
-        // The tool call reached the plugin with the context, and the plugin saw ZRO_API_URL.
+        // The tool call reached the module with the context, and the module saw ZRO_API_URL.
         let seen = format!("{:?}", model.requests().last().unwrap().chat_history);
         for expected in ["chat-1", "/work", "chat-0", "m1", "p1"] {
             assert!(seen.contains(expected), "{expected} missing from {seen}");
@@ -1330,11 +1330,11 @@ for line in sys.stdin:
         assert!(events.iter().all(|event| event["context"]["session_id"] == "chat-1"), "{events:?}");
     }
 
-    /// A plugin that never answers must not hang the turn.
+    /// A module that never answers must not hang the turn.
     #[tokio::test]
-    async fn a_silent_plugin_times_out() {
+    async fn a_silent_module_times_out() {
         let dir = folder(&[(
-            "plugin.py",
+            "module.py",
             r#"
 import json, sys, time
 for line in sys.stdin:
@@ -1344,9 +1344,9 @@ for line in sys.stdin:
         time.sleep(30)
 "#,
         )]);
-        let plugin = Arc::new(Extension::start(dir.path().to_path_buf()).await.unwrap());
+        let module = Arc::new(Module::start(dir.path().to_path_buf()).await.unwrap());
         let started = std::time::Instant::now();
-        let error = plugin.call_tool("wait", json!({}), None).await.unwrap_err();
+        let error = module.call_tool("wait", json!({}), None).await.unwrap_err();
         assert!(error.to_string().contains("did not answer"), "{error}");
         assert!(started.elapsed() < CALL_TIMEOUT * 2);
     }

@@ -1,4 +1,4 @@
-# The bundled subagent plugin: its own crate, like modules/mcp. build.rs compiles it
+# The bundled subagent module: its own crate, like modules/mcp. build.rs compiles it
 # separately and zrocore embeds the program and this folder's `web/`.
 [package]
 name = "zro-subagent"

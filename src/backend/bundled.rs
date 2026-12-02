@@ -1,54 +1,53 @@
-//! Plugins that ship inside zrocore. Each lives under `modules/<name>/` as its own crate
+//! Modules that ship inside zrocore. Each lives under `modules/<name>/` as its own crate
 //! (see `build.rs`): zrocore embeds its `web/` folder and its compiled program, and puts
-//! both into `~/.zroagent/extensions/<name>/` at startup. A plugin's own settings files are
+//! both into `~/.zroagent/modules/<name>/` at startup. A module's own settings files are
 //! never touched.
 
 use rust_embed::RustEmbed;
 use std::path::Path;
 
-/// Only each plugin's `web/` folder is embedded here; its program comes from `build.rs`.
+/// Only each module's `web/` folder is embedded here; its program comes from `build.rs`.
 #[derive(RustEmbed)]
 #[folder = "modules/"]
 #[include = "*/web/*"]
 struct Bundled;
 
-/// Each bundled plugin: its folder under `modules/` and its program, compiled by `build.rs`.
-const PLUGINS: [(&str, &[u8]); 3] = [
+/// Each bundled module: its folder under `modules/` and its program, compiled by `build.rs`.
+const MODULES: [(&str, &[u8]); 4] = [
     ("mcp", include_bytes!(env!("ZRO_MCP_PROGRAM"))),
     ("subagent", include_bytes!(env!("ZRO_SUBAGENT_PROGRAM"))),
     ("memory", include_bytes!(env!("ZRO_MEMORY_PROGRAM"))),
+    ("improve", include_bytes!(env!("ZRO_IMPROVE_PROGRAM"))),
 ];
 
 /// Left in each folder this installs, so a later version knows it may replace the program.
 const MARKER: &str = ".bundled";
 
-/// Puts the bundled plugins in `extensions`. Problems are logged and skipped, so a plugin
+/// Puts the bundled modules in `modules`. Problems are logged and skipped, so a module
 /// that cannot be installed never stops the app.
-pub fn install(extensions: &Path) {
-    for (folder, program) in PLUGINS {
-        if let Err(error) = install_one(extensions, folder, program) {
-            tracing::warn!(plugin = folder, %error, "Bundled plugin not installed");
+pub fn install(modules: &Path) {
+    for (folder, program) in MODULES {
+        if let Err(error) = install_one(modules, folder, program) {
+            tracing::warn!(module = folder, %error, "Bundled module not installed");
         }
     }
 }
 
-fn install_one(extensions: &Path, folder: &str, program: &[u8]) -> std::io::Result<()> {
-    let dir = extensions.join(folder);
-    let launcher = dir.join("plugin");
+fn install_one(modules: &Path, folder: &str, program: &[u8]) -> std::io::Result<()> {
+    let dir = modules.join(folder);
+    let launcher = dir.join("module");
     // A folder someone made themselves is theirs: a script of their own, or a program of their
-    // own with neither our marker nor a page of ours beside it. Ours may be replaced.
-    let own_script = ["plugin.py", "plugin.ts", "plugin.js"].iter().any(|file| dir.join(file).exists());
-    // The marker covers plugins with no page; older installs are known by theirs.
-    let ours = dir.join(MARKER).is_file() || dir.join("web/index.html").is_file();
-    let own_program = launcher.is_file() && !launcher.is_symlink() && !ours;
+    // own without our marker. Ours may be replaced.
+    let own_script = ["module.py", "module.ts", "module.js"].iter().any(|file| dir.join(file).exists());
+    let own_program = launcher.is_file() && !dir.join(MARKER).is_file();
     if own_script || own_program {
-        tracing::info!(plugin = folder, "A plugin of that name is already installed; the bundled one is skipped");
+        tracing::info!(module = folder, "A module of that name is already installed; the bundled one is skipped");
         return Ok(());
     }
 
     let prefix = format!("{folder}/");
     for path in Bundled::iter().filter(|path| path.starts_with(&prefix)) {
-        let target = extensions.join(path.as_ref());
+        let target = modules.join(path.as_ref());
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -79,10 +78,6 @@ fn write_program(launcher: &Path, program: &[u8]) -> std::io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o755))?;
     }
-    // An older install linked to a program beside zrocore; replace the link, not its target.
-    if launcher.is_symlink() {
-        std::fs::remove_file(launcher)?;
-    }
     std::fs::rename(temporary, launcher)
 }
 
@@ -91,54 +86,54 @@ mod tests {
     use super::install_one;
 
     #[test]
-    fn a_plugin_without_a_page_is_still_refreshed() {
-        let extensions = tempfile::tempdir().unwrap();
-        install_one(extensions.path(), "memory", b"v1").unwrap();
-        install_one(extensions.path(), "memory", b"v2").unwrap();
-        assert_eq!(std::fs::read(extensions.path().join("memory/plugin")).unwrap(), b"v2");
+    fn a_module_without_a_page_is_still_refreshed() {
+        let modules = tempfile::tempdir().unwrap();
+        install_one(modules.path(), "memory", b"v1").unwrap();
+        install_one(modules.path(), "memory", b"v2").unwrap();
+        assert_eq!(std::fs::read(modules.path().join("memory/module")).unwrap(), b"v2");
     }
 
     #[test]
-    fn a_bundled_plugin_is_installed_refreshed_and_never_overwrites_someone_elses() {
-        let extensions = tempfile::tempdir().unwrap();
-        let dir = extensions.path().join("mcp");
+    fn a_bundled_module_is_installed_refreshed_and_never_overwrites_someone_elses() {
+        let modules = tempfile::tempdir().unwrap();
+        let dir = modules.path().join("mcp");
 
-        install_one(extensions.path(), "mcp", b"program v1").unwrap();
+        install_one(modules.path(), "mcp", b"program v1").unwrap();
         assert!(dir.join("web/index.html").is_file());
         assert!(!dir.join("Cargo.toml").exists() && !dir.join("src").exists(), "only web/ is installed");
-        assert_eq!(std::fs::read(dir.join("plugin")).unwrap(), b"program v1");
+        assert_eq!(std::fs::read(dir.join("module")).unwrap(), b"program v1");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(dir.join("plugin")).unwrap().permissions().mode() & 0o111, 0o111);
+            assert_eq!(std::fs::metadata(dir.join("module")).unwrap().permissions().mode() & 0o111, 0o111);
         }
 
         // Starting again refreshes our files and the program but leaves the user's settings alone.
         std::fs::write(dir.join("servers.json"), r#"{"servers":[]}"#).unwrap();
         std::fs::write(dir.join("web/index.html"), "stale").unwrap();
-        install_one(extensions.path(), "mcp", b"program v2").unwrap();
+        install_one(modules.path(), "mcp", b"program v2").unwrap();
         assert_ne!(std::fs::read_to_string(dir.join("web/index.html")).unwrap(), "stale");
-        assert_eq!(std::fs::read(dir.join("plugin")).unwrap(), b"program v2");
+        assert_eq!(std::fs::read(dir.join("module")).unwrap(), b"program v2");
         assert_eq!(std::fs::read_to_string(dir.join("servers.json")).unwrap(), r#"{"servers":[]}"#);
 
         // A folder the user made under the same name is left as it is.
         let own = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(own.path().join("mcp")).unwrap();
-        std::fs::write(own.path().join("mcp/plugin.py"), "# mine").unwrap();
+        std::fs::write(own.path().join("mcp/module.py"), "# mine").unwrap();
         install_one(own.path(), "mcp", b"program v1").unwrap();
         assert!(!own.path().join("mcp/web").exists());
-        assert_eq!(std::fs::read_to_string(own.path().join("mcp/plugin.py")).unwrap(), "# mine");
+        assert_eq!(std::fs::read_to_string(own.path().join("mcp/module.py")).unwrap(), "# mine");
     }
 
-    /// Every bundled plugin gets installed, each with its own page and program.
+    /// Every bundled module gets installed, each with its own page and program.
     #[test]
-    fn every_bundled_plugin_is_installed() {
-        let extensions = tempfile::tempdir().unwrap();
-        super::install(extensions.path());
+    fn every_bundled_module_is_installed() {
+        let modules = tempfile::tempdir().unwrap();
+        super::install(modules.path());
         for folder in ["mcp", "subagent"] {
-            let dir = extensions.path().join(folder);
+            let dir = modules.path().join(folder);
             assert!(dir.join("web/index.html").is_file(), "{folder} page");
-            assert!(dir.join("plugin").is_file(), "{folder} program");
+            assert!(dir.join("module").is_file(), "{folder} program");
         }
     }
 }

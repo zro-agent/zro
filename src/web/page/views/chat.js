@@ -2,12 +2,6 @@
 const zroChat = (() => {
   const STORAGE_KEY = "zro.session";
   const NO_MODELS = { value: "", label: "no models", disabled: true };
-  const SUGGESTIONS = [
-    "What is in this folder?",
-    "Run the tests",
-    "Summarise the README",
-    "Create notes.md with a short plan",
-  ];
 
   // A model option's value names its provider too, since two providers may serve the same model.
   const modelValue = (provider, model) => `${provider}\n${model}`;
@@ -45,8 +39,8 @@ const zroChat = (() => {
     let picked = null;
     // Bumped whenever the transcript is rebuilt, so an older follower stops writing to it.
     let run = 0;
-    let pages = []; // plugin pages for the rail
-    let openPage = null; // url of the plugin page standing in for the chat, if any
+    let pages = []; // module pages for the rail
+    let openPage = null; // url of the module page standing in for the chat, if any
     let frame = null;
 
     function remember(id) {
@@ -101,7 +95,7 @@ const zroChat = (() => {
           const button = document.createElement("button");
           button.className = page.url === openPage ? "page-open active" : "page-open";
           button.dataset.url = page.url;
-          button.title = page.plugin;
+          button.title = page.module;
           button.textContent = page.title;
           return button;
         }),
@@ -116,7 +110,7 @@ const zroChat = (() => {
       transcript.hidden = composerBox.hidden = Boolean(url);
       if (url) {
         frame = document.createElement("iframe");
-        frame.className = "plugin-frame";
+        frame.className = "module-frame";
         frame.title = pages.find((page) => page.url === url).title;
         frame.src = url;
         transcript.after(frame);
@@ -126,10 +120,10 @@ const zroChat = (() => {
 
     async function loadPages() {
       try {
-        const { plugins } = await api.extensions();
-        pages = plugins.flatMap((plugin) => plugin.pages.map((page) => ({ ...page, plugin: plugin.name })));
+        const { modules } = await api.modules();
+        pages = modules.flatMap((module) => module.pages.map((page) => ({ ...page, module: module.name })));
       } catch (error) {
-        console.warn("plugin pages unavailable", error);
+        console.warn("module pages unavailable", error);
         return;
       }
       if (openPage && !pages.some((page) => page.url === openPage)) setPage(null);
@@ -551,19 +545,6 @@ const zroChat = (() => {
           submit();
         }
       });
-
-      const chips = $("empty-chips");
-      for (const suggestion of SUGGESTIONS) {
-        const chip = document.createElement("button");
-        chip.className = "chip";
-        chip.textContent = suggestion;
-        chip.addEventListener("click", () => {
-          composer.value = suggestion;
-          autosize();
-          composer.focus();
-        });
-        chips.append(chip);
-      }
     }
 
     return {

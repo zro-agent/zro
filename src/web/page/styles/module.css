@@ -1,0 +1,49 @@
+/* The base of a module's page: link it after theme.css. A page adds only what is its own. */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; }
+body { font: var(--text-md)/1.6 var(--font-ui); color: var(--text); background: var(--bg); overflow-wrap: anywhere; }
+[hidden] { display: none !important; }
+
+main { max-width: var(--width-page); margin: 0 auto; padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-3); }
+section, .stack { display: flex; flex-direction: column; gap: var(--space-3); }
+header, .row { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+h1 { font-size: var(--text-xl); margin: 0; }
+h2 { font-size: var(--text-lg); margin: var(--space-3) 0 0; }
+/* A heading with a button beside it: the space goes above the row, so the two line up. */
+.row:has(> h2) { margin-top: var(--space-3); }
+.row > h2 { margin-top: 0; }
+p { margin: 0; }
+.grow { margin-right: auto; }
+.dim { color: var(--text-dim); }
+.small { font-size: var(--text-sm); }
+.name { font-weight: 700; }
+.error { color: var(--bad); white-space: pre-wrap; }
+
+button, input, textarea, select { font: inherit; color: inherit; }
+button { background: var(--bg-input); border: 1px solid var(--line); border-radius: var(--radius-m); padding: var(--pad-control); cursor: pointer; }
+button:hover { border-color: var(--accent-line); }
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+button:disabled { opacity: 0.5; cursor: default; }
+.primary { border-color: var(--signal); background: var(--signal); color: var(--signal-fg); }
+.primary:hover:not(:disabled) { border-color: var(--signal); }
+.danger:hover:not(:disabled) { border-color: var(--bad); color: var(--bad); }
+
+form { gap: var(--space-3); }
+label { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-sm); color: var(--text-dim); }
+label.check { flex-direction: row; align-items: center; gap: var(--space-2); }
+input:not([type="checkbox"]), textarea, select {
+  width: 100%; background: var(--bg-input); border: 1px solid var(--line); border-radius: var(--radius-m);
+  padding: var(--pad-control); font-size: var(--text-md);
+}
+input[readonly] { opacity: 0.6; }
+textarea { resize: vertical; min-height: 6em; }
+details summary { cursor: pointer; color: var(--text-dim); }
+details summary:hover { color: var(--text); }
+
+.card { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--pad-card); border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--bg-raised); }
+.notice { border: 1px solid var(--line); border-left-width: 3px; border-radius: var(--radius-m); padding: var(--space-2) var(--space-3); background: var(--bg-raised); }
+.notice.warn { border-color: var(--signal); background: var(--accent-soft); }
+.notice.ok { border-color: var(--ok); }
+.notice.err { border-color: var(--bad); color: var(--bad); }
+.badge { font-size: var(--text-sm); border: 1px solid; border-radius: var(--radius-pill); padding: 0 var(--space-2); }
+.badge.failed { color: var(--bad); border-color: var(--bad); }

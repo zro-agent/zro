@@ -32,7 +32,7 @@ pub struct Fact {
     pub supersedes: Option<String>,
 }
 
-/// Where a chat's facts live: in its folder, or beside the plugin for a chat without one.
+/// Where a chat's facts live: in its folder, or beside the module for a chat without one.
 pub fn file(workspace: Option<&str>) -> PathBuf {
     match workspace.filter(|path| !path.is_empty()) {
         Some(folder) => Path::new(folder).join(".zro").join("memory.jsonl"),

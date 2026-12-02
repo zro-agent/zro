@@ -30,7 +30,7 @@ pub struct StoredSession {
     pub instructions: Option<String>,
     /// The tool allow/deny list for this chat, as JSON.
     pub tools: Option<String>,
-    /// A chat made by a plugin on someone's behalf, left out of the normal chat list.
+    /// A chat made by a module on someone's behalf, left out of the normal chat list.
     pub hidden: bool,
     /// The chat that started this one.
     pub parent: Option<String>,

@@ -1,4 +1,4 @@
-# The bundled MCP plugin: its own crate, so the zrocore core never depends on MCP.
+# The bundled MCP module: its own crate, so the zrocore core never depends on MCP.
 # zrocore embeds only `web/` from this folder; the program is built by the workspace
 # (`cargo build` builds both) and installed beside `zrocore`.
 [package]

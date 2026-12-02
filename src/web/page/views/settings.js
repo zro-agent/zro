@@ -1,8 +1,7 @@
 // Settings view: one tab per section, each saved on its own.
 const zroSettings = (() => {
-  const SECTIONS = ["provider", "agent", "tools"];
+  const SECTIONS = ["provider", "agent", "modules"];
   const TAB_KEY = "zro.settings.tab";
-  const OLD_TABS = { "section-workspace": "section-agent", "section-plugins": "section-tools" }; // merged tabs
   const LIMIT = 20000; // validate_agent_settings in src/backend/agent/mod.rs
 
   function say(section, message, error = false) {
@@ -685,9 +684,9 @@ const zroSettings = (() => {
       }),
     );
 
-    // ---- tools: the built-in ones, then one card per plugin with the tools it brings
-    const pluginBlock = $("plugins-block");
-    const reloadButton = $("reload-extensions");
+    // ---- modules: one card per module with the tools it brings, then the core tools
+    const moduleBlock = $("modules-block");
+    const reloadButton = $("reload-modules");
 
     const DEFERRED_HINT = "Not listed up front: the model finds it with tool_search and runs it with use_tool.";
 
@@ -702,40 +701,40 @@ const zroSettings = (() => {
       return link;
     }
 
-    function pluginCard(plugin, toolList) {
+    function moduleCard(module, toolList) {
       const item = document.createElement("li");
-      item.className = "plugin-card";
+      item.className = "module-card";
       const head = document.createElement("div");
-      head.className = "plugin-head";
+      head.className = "module-head";
       const name = document.createElement("strong");
-      name.textContent = plugin.name;
-      const hooks = plugin.hooks.map((hook) => badge(hook, "", true));
-      head.append(name, ...hooks, ...(plugin.pages ?? []).map(pageLink));
+      name.textContent = module.name;
+      const hooks = module.hooks.map((hook) => badge(hook, "", true));
+      head.append(name, ...hooks, ...(module.pages ?? []).map(pageLink));
       const own = document.createElement("ul");
       own.className = "list";
-      fillList(own, toolList.filter((tool) => tool.source === plugin.name).map(toolRow), "No tools");
+      fillList(own, toolList.filter((tool) => tool.source === module.name).map(toolRow), "No tools");
       item.append(head, own);
       return item;
     }
 
     function showTools(toolList, loaded) {
-      fillList($("builtin-list"), toolList.filter((tool) => tool.source === "built-in").map(toolRow), "No built-in tools.");
-      const empty = "No plugins";
-      fillList($("plugin-list"), loaded.plugins.map((plugin) => pluginCard(plugin, toolList)), empty);
+      fillList($("builtin-list"), toolList.filter((tool) => tool.source === "built-in").map(toolRow), "No core tools.");
+      const empty = "No modules";
+      fillList($("module-list"), loaded.modules.map((module) => moduleCard(module, toolList)), empty);
     }
 
     const loadTools = () =>
-      attempt(pluginBlock, async () => showTools(...(await Promise.all([api.tools(), api.extensions()]))));
+      attempt(moduleBlock, async () => showTools(...(await Promise.all([api.tools(), api.modules()]))));
 
     reloadButton.addEventListener("click", async () => {
       reloadButton.disabled = true;
-      say(pluginBlock, "Reloading…");
+      say(moduleBlock, "Reloading…");
       // Rebuilding an agent starts processes, so this can take a moment.
-      await attempt(pluginBlock, async () => {
-        const loaded = await api.reloadExtensions();
+      await attempt(moduleBlock, async () => {
+        const loaded = await api.reloadModules();
         showTools(await api.tools(), loaded);
         await onSaved?.();
-        say(pluginBlock, `Loaded ${loaded.plugins.length} plugins, ${loaded.tools.length} tools.`);
+        say(moduleBlock, `Loaded ${loaded.modules.length} modules, ${loaded.tools.length} tools.`);
       });
       reloadButton.disabled = false;
     });
@@ -743,7 +742,6 @@ const zroSettings = (() => {
     // ---- page chrome
     const tabs = [...root.querySelectorAll("[data-tab]")];
     function openTab(id) {
-      id = OLD_TABS[id] ?? id;
       if (!tabs.some((tab) => tab.dataset.tab === id)) id = tabs[0].dataset.tab;
       for (const tab of tabs) {
         const active = tab.dataset.tab === id;

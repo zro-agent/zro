@@ -74,8 +74,8 @@ const zroApi = (() => {
     setChatWorkspace: (id, path) => request(`/api/sessions/${id}`, { method: "PATCH", body: JSON.stringify({ workspace: path }) }),
     browse: (path) => request(`/api/workspace?path=${encodeURIComponent(path || "")}`),
     tools: () => request("/api/tools"),
-    extensions: () => request("/api/extensions"),
-    reloadExtensions: () => request("/api/extensions", { method: "POST" }),
+    modules: () => request("/api/modules"),
+    reloadModules: () => request("/api/modules", { method: "POST" }),
     // Starts a turn and returns at once; read the answer with followTurn.
     send: (body) => request("/api/chat", { method: "POST", body: JSON.stringify(body) }),
     cancel: (id) =>

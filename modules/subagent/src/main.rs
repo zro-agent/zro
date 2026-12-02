@@ -1,4 +1,4 @@
-//! zro-subagent: a zrocore plugin that lets the agent delegate work to hidden child chats.
+//! zro-subagent: a zrocore module that lets the agent delegate work to hidden child chats.
 //!
 //! zrocore speaks JSON lines to this process (one reply line per message). The children are
 //! ordinary chats created through the app's own HTTP API (`ZRO_API_URL`). Logs go to stderr only.

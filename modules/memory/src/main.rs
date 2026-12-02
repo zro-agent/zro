@@ -1,4 +1,4 @@
-//! zro-memory: a zrocore plugin that remembers durable facts across chats.
+//! zro-memory: a zrocore module that remembers durable facts across chats.
 //!
 //! Before a turn it adds the facts matching the message as context; after a turn it learns
 //! from the exchange in the background. zrocore speaks JSON lines to this process (one reply
@@ -14,7 +14,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 /// Facts added to a turn without being asked for.
 const INJECTED: usize = 5;
 
-/// `config.json` in the plugin's folder.
+/// `config.json` in the module's folder.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct Config {

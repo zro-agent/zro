@@ -1,5 +1,5 @@
 // The colour scheme: "auto" follows the system, "light" and "dark" are chosen. The choice is
-// kept in localStorage, which plugin pages on this origin read too. Loaded before the first
+// kept in localStorage, which module pages on this origin read too. Loaded before the first
 // paint so the page never flashes the wrong theme.
 (() => {
   const KEY = "zro-theme";

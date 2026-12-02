@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 use std::{collections::HashMap, time::Duration};
 use tokio::{process::Command, time::timeout};
 
-/// Overall start-up budget: the host drops a plugin that takes 30s to answer `init`.
+/// Overall start-up budget: the host drops a module that takes 30s to answer `init`.
 const START_DEADLINE: Duration = Duration::from_secs(25);
 /// Per tool call; the host itself gives up after the `timeout` we announce (120s).
 const CALL_DEADLINE: Duration = Duration::from_secs(110);
@@ -186,7 +186,7 @@ impl Server {
         self.state.as_ref().map_or(&[], |l| &l.tools)
     }
 
-    /// The `status` shape the plugin page reads.
+    /// The `status` shape the module page reads.
     pub fn status(&self) -> Value {
         let c = &self.config;
         json!({

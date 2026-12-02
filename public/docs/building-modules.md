@@ -1,12 +1,12 @@
-# Building an extension
+# Building a module
 
-This guide is written so a person or an LLM can build a working zrocore plugin from it alone. Follow it literally. The exact protocol reference is `extensions.md`; this file tells you what to write.
+This guide is written so a person or an LLM can build a working zrocore module from it alone. Follow it literally. The exact protocol reference is `modules.md`; this file tells you what to write.
 
-## 1. What a plugin is
+## 1. What a module is
 
-A plugin is a **folder** containing **one script**. zrocore starts the script once, keeps it running, and talks to it by writing **one JSON object per line to its stdin** and reading **one JSON object per line from its stdout**. Every message gets exactly one reply line. There are four message types: `init`, `tool`, `event`, `rpc`. `tool` and `event` carry a `context` object naming the chat (section 4.5).
+A module is a **folder** containing **one script**. zrocore starts the script once, keeps it running, and talks to it by writing **one JSON object per line to its stdin** and reading **one JSON object per line from its stdout**. Every message gets exactly one reply line. There are four message types: `init`, `tool`, `event`, `rpc`. `tool` and `event` carry a `context` object naming the chat (section 4.5).
 
-A plugin can do six things:
+A module can do six things:
 
 | Capability | You declare | Use it to |
 |---|---|---|
@@ -15,33 +15,33 @@ A plugin can do six things:
 | **Edit a tool result** | hook `after_tool_result` | Redact or reshape what the model reads |
 | **Handle a user turn** | hooks `before_turn`, `after_turn`, `turn_cancelled` | Rewrite or refuse a message; log or notify after a reply; clean up when a turn is cancelled |
 | **Add a static page** | `pages` in the `init` reply, files in `web/` | Show a small UI in the chat sidebar that can call the app's API |
-| **Answer its page** | handle `{"type":"rpc"}` | Let the page read and write the plugin's own state (section 5.8) |
+| **Answer its page** | handle `{"type":"rpc"}` | Let the page read and write the module's own state (section 5.8) |
 
-A plugin can also **replace a built-in tool** (`read`, `write`, `edit`, `bash`) by declaring a (non-deferred) tool with the same name, and can **defer** its tools (section 5.6) so a large set does not fill the prompt.
+A module can also **replace a built-in tool** (`read`, `write`, `edit`, `bash`) by declaring a (non-deferred) tool with the same name, and can **defer** its tools (section 5.6) so a large set does not fill the prompt.
 
-A plugin cannot: add HTTP routes of its own or add model providers. It receives no chat history in messages, but it can read it, and start chats, through the app's own API (section 5.9). Its pages are static files, but they can call that API (section 5.7) and the plugin itself through `rpc` (section 5.8). Do not try the rest. If you need those, say so rather than faking it.
+A module cannot: add HTTP routes of its own or add model providers. It receives no chat history in messages, but it can read it, and start chats, through the app's own API (section 5.9). Its pages are static files, but they can call that API (section 5.7) and the module itself through `rpc` (section 5.8). Do not try the rest. If you need those, say so rather than faking it.
 
 ## 2. Where to put it
 
 ```
-~/.zroagent/extensions/<name>/     # available in every chat
-./.zroagent/extensions/<name>/     # only when zrocore was started in that project folder
+~/.zroagent/modules/<name>/     # available in every chat
+./.zroagent/modules/<name>/     # only when zrocore was started in that project folder
 ```
 
-If both have a folder of the same name, the project one wins. The folder name is the fallback plugin name.
+If both have a folder of the same name, the project one wins. The folder name is the fallback module name.
 
 Inside the folder, the **first** match decides how it runs:
 
 | File | Command |
 |---|---|
-| `plugin.py` | `python3 plugin.py` |
-| `plugin.ts` | `bun run plugin.ts` (needs `bun`) |
-| `plugin.js` | `bun run plugin.js`, else `node plugin.js` |
-| `plugin` (executable file) | `./plugin` |
+| `module.py` | `python3 module.py` |
+| `module.ts` | `bun run module.ts` (needs `bun`) |
+| `module.js` | `bun run module.js`, else `node module.js` |
+| `module` (executable file) | `./module` |
 
-The script runs with the plugin folder as its working directory. There is **no manifest and no registration**: nothing is written to a database. zrocore finds plugins by scanning the folders at startup and on **Settings → Plugins → Reload**.
+The script runs with the module folder as its working directory. There is **no manifest and no registration**: nothing is written to a database. zrocore finds modules by scanning the folders at startup and on **Settings → Modules → Reload**.
 
-## 3. The loop every plugin has
+## 3. The loop every module has
 
 Read a line. Parse it. Look at `type`. Print one line. Flush.
 
@@ -51,7 +51,7 @@ import json, sys
 for line in sys.stdin:
     message = json.loads(line)
     if message["type"] == "init":
-        reply = {"name": "my-plugin", "tools": [], "hooks": []}
+        reply = {"name": "my-module", "tools": [], "hooks": []}
     elif message["type"] == "tool":
         reply = {"result": "..."}
     elif message["type"] == "rpc":  # only if your page calls you; else drop this branch
@@ -61,14 +61,14 @@ for line in sys.stdin:
     print(json.dumps(reply), flush=True)
 ```
 
-Hard rules, each of which has broken real plugins:
+Hard rules, each of which has broken real modules:
 
 1. **Exactly one reply line per message.** Never zero, never two.
 2. **Flush after every reply.** Python: `flush=True`. Node: `process.stdout.write(JSON.stringify(reply) + "\n")`. Buffered output looks like a hang.
 3. **Only JSON on stdout.** Anything else (debug prints, logs) goes to **stderr**, which lands in `~/.zroagent/daemon.log` and never reaches the model.
 4. **Answer in time** or the call fails. `init` gets 30 seconds. Events (hooks) get 10 seconds; a hook timeout counts as `allow`. Tool calls and `rpc` get 10 seconds unless you declare `"timeout": <seconds>` in your `init` reply (clamped to 1..300); a tool timeout is an error to the model, an `rpc` timeout is an HTTP 400 to the page.
-5. **Handle one message at a time.** Calls to one plugin are not concurrent; others queue, and fail with `plugin is busy` if they wait longer than your tool timeout.
-6. **Never crash on a message you don't understand.** Reply `{"action":"allow"}` for unknown message types and events. For `rpc` that reply means "this plugin does not support rpc".
+5. **Handle one message at a time.** Calls to one module are not concurrent; others queue, and fail with `module is busy` if they wait longer than your tool timeout.
+6. **Never crash on a message you don't understand.** Reply `{"action":"allow"}` for unknown message types and events. For `rpc` that reply means "this module does not support rpc".
 
 ## 4. Messages
 
@@ -84,7 +84,7 @@ You reply with your registration:
 
 ```json
 {
-  "name": "my-plugin",
+  "name": "my-module",
   "tools": [
     {
       "name": "weather",
@@ -108,7 +108,7 @@ You reply with your registration:
 - `pages` is optional: `[{"title": "...", "path": "index.html"}]`, files under `web/`. See section 5.7.
 - `"timeout": <seconds>` is optional: how long a `tool` call or `rpc` may take. Default 10, clamped to 1..300. Declare it only if a call can really take longer.
 - `hooks` may contain: `before_tool_call`, `after_tool_result`, `before_turn`, `after_turn`, `turn_cancelled`, `turn_ended`. Unknown names are ignored. Only subscribe to what you handle.
-- `init` may take up to 30 seconds (you may start other programs there). If it is not answered in time or is malformed, the plugin is dropped and logged.
+- `init` may take up to 30 seconds (you may start other programs there). If it is not answered in time or is malformed, the module is dropped and logged.
 
 ### 4.2 `tool`: when the model calls one of your tools
 
@@ -129,7 +129,7 @@ An `error` becomes a tool error the model can read and retry, so make the messag
 
 ### 4.3 `rpc`: when your own page calls you
 
-Host sends (only when your page does `POST /api/ext/<your-name>/rpc`; the JSON body arrives untouched as `payload`):
+Host sends (only when your page does `POST /api/modules/<your-name>/rpc`; the JSON body arrives untouched as `payload`):
 
 ```json
 {"type":"rpc","payload":{"action":"load"}}
@@ -142,7 +142,7 @@ You reply with **one** of:
 {"error":"text"}
 ```
 
-`result` goes to the page as the response body (HTTP 200). `error` becomes HTTP 400 with the text as a plain-text body. A reply with neither (for example `{"action":"allow"}`) means you do not support `rpc`: the page gets a 400, "the plugin does not answer rpc requests". The model never sends `rpc` and hooks never see it. See section 5.8.
+`result` goes to the page as the response body (HTTP 200). `error` becomes HTTP 400 with the text as a plain-text body. A reply with neither (for example `{"action":"allow"}`) means you do not support `rpc`: the page gets a 400, "the module does not answer rpc requests". The model never sends `rpc` and hooks never see it. See section 5.8.
 
 ### 4.4 `event`: for each hook you subscribed to
 
@@ -160,7 +160,7 @@ You reply with **one** of:
 {"action":"modify","payload":{...}}
 ```
 
-A timeout, a crash or an unreadable reply all count as `allow`, so a broken plugin never blocks anything by accident. If several plugins subscribe, they are asked in folder order and the first `block` wins.
+A timeout, a crash or an unreadable reply all count as `allow`, so a broken module never blocks anything by accident. If several modules subscribe, they are asked in folder order and the first `block` wins.
 
 What each hook gets and what `block` / `modify` mean:
 
@@ -189,13 +189,13 @@ Every `tool` and `event` message has a `context` object. `init` and `rpc` messag
 {"session_id":"…","workspace":"/abs/path or null","model":"…","provider":"provider id","parent":"id of the chat that started this one, or null"}
 ```
 
-Deferred tools run through `use_tool` and every hook event carry it too. Read it with `message.get("context")`; do not assume it exists on `init` or `rpc`. Every plugin process also has the environment variable `ZRO_API_URL` (section 5.9).
+Deferred tools run through `use_tool` and every hook event carry it too. Read it with `message.get("context")`; do not assume it exists on `init` or `rpc`. Every module process also has the environment variable `ZRO_API_URL` (section 5.9).
 
 ## 5. Recipes
 
 ### 5.1 A tool (Python)
 
-`~/.zroagent/extensions/dice/plugin.py`:
+`~/.zroagent/modules/dice/module.py`:
 
 ```python
 import json, random, sys
@@ -227,7 +227,7 @@ for line in sys.stdin:
 
 ### 5.2 A guard (Node)
 
-`~/.zroagent/extensions/no-force-push/plugin.js`. Blocks `git push --force`:
+`~/.zroagent/modules/no-force-push/module.js`. Blocks `git push --force`:
 
 ```js
 const readline = require("readline").createInterface({ input: process.stdin });
@@ -261,7 +261,7 @@ else:
 
 ### 5.4 Replace a built-in tool
 
-Declare a tool whose `name` is `read`, `write`, `edit` or `bash`, with the same parameters the model expects, and answer `tool` messages for it. The plugin tool replaces the built-in everywhere. A deferred tool never replaces a built-in. Do this only when asked: you take over the built-in's safety (workspace confinement, size caps, timeouts).
+Declare a tool whose `name` is `read`, `write`, `edit` or `bash`, with the same parameters the model expects, and answer `tool` messages for it. The module tool replaces the built-in everywhere. A deferred tool never replaces a built-in. Do this only when asked: you take over the built-in's safety (workspace confinement, size caps, timeouts).
 
 ### 5.5 Do something after every reply (Python)
 
@@ -279,7 +279,7 @@ Mark a tool `"deferred": true` and the model does not see it in its prompt. When
 - `tool_search(query)`: returns up to 10 deferred tools whose name or description contain **every** word of `query`, as a JSON array of `{name, description, parameters}`. An empty query lists up to 10.
 - `use_tool(name, args)`: runs one deferred tool by its exact `name` with an `args` object. An unknown name is a tool error that tells the model to use `tool_search`.
 
-Use it when you have many tools. The bundled `mcp` plugin is the real-world example: it registers every tool of every MCP server as a deferred tool named `<server>.<tool>`, with a page and `rpc` (section 5.8). A deferred tool is still an ordinary `tool` message to you.
+Use it when you have many tools. The bundled `mcp` module is the real-world example: it registers every tool of every MCP server as a deferred tool named `<server>.<tool>`, with a page and `rpc` (section 5.8). A deferred tool is still an ordinary `tool` message to you.
 
 ```python
 import json, sys
@@ -322,17 +322,17 @@ Rules:
 
 ### 5.7 Add a page (any language)
 
-A page is a static file the chat sidebar links to. Declare it in `init` and put the file in `web/` inside the plugin folder.
+A page is a static file the chat sidebar links to. Declare it in `init` and put the file in `web/` inside the module folder.
 
-To match the app's look (colours, fonts, light and dark), add `<link rel="stylesheet" href="/assets/styles/theme.css">` and `<script src="/assets/lib/theme.js"></script>` to the page's `<head>`, then use the variables: `--bg`, `--bg-raised`, `--bg-input`, `--line`, `--text`, `--text-dim`, `--accent`, `--ok`, `--bad` and the fonts `--font-ui`, `--font-mono`, `--font-voice`. The theme follows the system unless the user picked one with the Theme button in the sidebar.
+To match the app's look (colours, fonts, light and dark), add `<link rel="stylesheet" href="/assets/styles/theme.css">` and `<script src="/assets/lib/theme.js"></script>` to the page's `<head>`. Add `<link rel="stylesheet" href="/assets/styles/module.css">` after it for the base look (layout, buttons, fields, `.card`, `.row`, `.stack`, `.notice`, `.badge`), so a page styles only what is its own. Size things with the scale: `--space-0`…`--space-4`, `--text-xs`…`--text-2xl`, `--radius-s|m|l|pill`, `--pad-control|small|card`. Colour with: `--bg`, `--bg-raised`, `--bg-input`, `--line`, `--text`, `--text-dim`, `--accent`, `--ok`, `--bad` and the fonts `--font-ui`, `--font-mono`, `--font-voice`. The theme follows the system unless the user picked one with the Theme button in the sidebar.
 
 ```
-~/.zroagent/extensions/plugin-list/
-  plugin.py
+~/.zroagent/modules/module-list/
+  module.py
   web/index.html
 ```
 
-`plugin.py`:
+`module.py`:
 
 ```python
 import json, sys
@@ -340,7 +340,7 @@ import json, sys
 for line in sys.stdin:
     message = json.loads(line)
     if message["type"] == "init":
-        reply = {"name": "plugin-list", "pages": [{"title": "Plugins", "path": "index.html"}]}
+        reply = {"name": "module-list", "pages": [{"title": "Modules", "path": "index.html"}]}
     else:
         reply = {"action": "allow"}
     print(json.dumps(reply), flush=True)
@@ -353,13 +353,13 @@ for line in sys.stdin:
 <meta charset="utf-8">
 <ul id="list"></ul>
 <script>
-  fetch("/api/extensions")
+  fetch("/api/modules")
     .then((r) => r.json())
     .then((data) => {
       const list = document.getElementById("list");
-      for (const plugin of data.plugins) {
+      for (const module of data.modules) {
         const item = document.createElement("li");
-        item.textContent = plugin.name;
+        item.textContent = module.name;
         list.append(item);
       }
     });
@@ -368,18 +368,18 @@ for line in sys.stdin:
 
 Rules:
 
-1. Files are served read-only at `/ext/<plugin-name>/<path>`. `<plugin-name>` is the `name` you return from `init`. If it has anything other than letters, digits, `.`, `-`, `_`, the pages are **not served** and a warning is logged.
+1. Files are served read-only at `/modules/<module-name>/<path>`. `<module-name>` is the `name` you return from `init`. If it has anything other than letters, digits, `.`, `-`, `_`, the pages are **not served** and a warning is logged.
 2. Paths resolve inside `web/` only. `..` and symlinks out of it are refused; unknown files are `404`. Responses are `no-cache`, so a refresh shows edits.
-3. The sidebar lists every plugin page above the "new chat" button. Clicking one replaces the transcript with an iframe on `/ext/<plugin>/<path>`; picking a chat or "new chat" returns to the transcript.
+3. The sidebar lists every module page above the "new chat" button. Clicking one replaces the transcript with an iframe on `/modules/<module>/<path>`; picking a chat or "new chat" returns to the transcript.
 4. Use relative URLs for your own assets (`app.js`, not `/app.js`) and `/api/...` for the app's API.
-5. **Security:** the page runs in the app's own origin with the same access as the app. It can call the whole API, including starting turns that run shell commands. Treat a plugin with pages as fully trusted code; install only plugins you trust.
-6. `GET /api/extensions` returns `{plugins, tools}`; each entry of `plugins` has `name` and `pages` (`{title, path, url}`).
+5. **Security:** the page runs in the app's own origin with the same access as the app. It can call the whole API, including starting turns that run shell commands. Treat a module with pages as fully trusted code; install only modules you trust.
+6. `GET /api/modules` returns `{modules, tools}`; each entry of `modules` has `name` and `pages` (`{title, path, url}`).
 
 ### 5.8 Let a page save a setting (`rpc`)
 
-A page cannot write files. It asks its plugin through `rpc`; the plugin owns the state. The bundled `mcp` plugin does exactly this to edit its `servers.json`: the page loads and saves the server list with `rpc`, the plugin validates and writes the file.
+A page cannot write files. It asks its module through `rpc`; the module owns the state. The bundled `mcp` module does exactly this to edit its `servers.json`: the page loads and saves the server list with `rpc`, the module validates and writes the file.
 
-`plugin.py` (working directory is the plugin folder; the page is declared in `init` as in 5.7):
+`module.py` (working directory is the module folder; the page is declared in `init` as in 5.7):
 
 ```python
 import json, sys
@@ -420,7 +420,7 @@ for line in sys.stdin:
 <input id="greeting"> <button id="save">Save</button> <span id="note"></span>
 <script>
   const call = async (payload) => {
-    const response = await fetch("/api/ext/settings-demo/rpc", {
+    const response = await fetch("/api/modules/settings-demo/rpc", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(payload),
@@ -439,11 +439,11 @@ for line in sys.stdin:
 
 Rules:
 
-1. The URL uses the plugin `name` from `init`: `/api/ext/<name>/rpc`, method `POST`, JSON body. The body is passed to you as `payload` untouched.
+1. The URL uses the module `name` from `init`: `/api/modules/<name>/rpc`, method `POST`, JSON body. The body is passed to you as `payload` untouched.
 2. Reply `{"result": ...}` or `{"error": "..."}`, never both and never neither. `result` must not be `null`.
-3. **Validate the payload.** Any page in the app can call any plugin's `rpc`.
-4. Edits to files the model uses (tools, `servers.json`-style config) are only seen by the model after **Settings → Plugins → Reload**. Say so on the page if it matters.
-5. **Security:** pages and `rpc` have the same trust level as the plugin. The page runs in the app's origin, and `rpc` is guarded by the same same-origin check as the rest of the API.
+3. **Validate the payload.** Any page in the app can call any module's `rpc`.
+4. Edits to files the model uses (tools, `servers.json`-style config) are only seen by the model after **Settings → Modules → Reload**. Say so on the page if it matters.
+5. **Security:** pages and `rpc` have the same trust level as the module. The page runs in the app's origin, and `rpc` is guarded by the same same-origin check as the rest of the API.
 
 ### 5.9 Use the chat's context and the app's API (Python)
 
@@ -480,17 +480,17 @@ for line in sys.stdin:
 Rules:
 
 1. `workspace` is `null` for a chat without a folder. Handle it.
-2. `ZRO_API_URL` is set for every plugin process. A plain HTTP client works: it sends no `Origin` header and a local `Host`. Do not send a foreign `Origin` or `Host`, or the app answers 403.
-3. The API is the same one a plugin page uses, so the trust level is the same: it can start turns that run shell commands. Call only what you need.
-4. A tool call is limited by the plugin's timeout and one call runs at a time: keep API calls short. Do not make a chat's tool wait for a turn in another chat unless you declare a long `"timeout"`.
+2. `ZRO_API_URL` is set for every module process. A plain HTTP client works: it sends no `Origin` header and a local `Host`. Do not send a foreign `Origin` or `Host`, or the app answers 403.
+3. The API is the same one a module page uses, so the trust level is the same: it can start turns that run shell commands. Call only what you need.
+4. A tool call is limited by the module's timeout and one call runs at a time: keep API calls short. Do not make a chat's tool wait for a turn in another chat unless you declare a long `"timeout"`.
 5. Start a chat with `POST $ZRO_API_URL/api/session`, JSON body, all fields optional:
    - `instructions`: replaces the agent's instructions for that chat only (1 to 20,000 characters, else 400).
-   - `tools`: `{"allow":[names]}` or `{"deny":[names]}`, exactly one key. Covers built-ins, plugin tools, `tool_search` / `use_tool` and which deferred tools can be found.
+   - `tools`: `{"allow":[names]}` or `{"deny":[names]}`, exactly one key. Covers built-ins, module tools, `tool_search` / `use_tool` and which deferred tools can be found.
    - `hidden`: `true` leaves the chat out of `GET /api/sessions` unless `?all=1`.
    - `parent`: an existing session id (else 400); the new chat sees it as `context.parent`. Use `context.session_id` of the calling chat.
    The answer is `{"session_id":"…"}`. These settings are stored with the chat and survive restarts.
 6. `GET /api/sessions?parent=<id>` lists the chats started by one chat (hidden or not). Hidden chats can still be used by id: `GET /api/messages?session_id=…`, `POST /api/chat`, `DELETE /api/sessions/<id>`. Deleting a parent deletes nothing else.
-7. To follow a child's turn: `PATCH /api/sessions/<id>` with `{"workspace": "/abs/folder"}` sets its folder, `POST /api/chat` with `{"session_id","message"}` starts a turn, `GET /api/chat/stream?session_id=…&from=<n>` streams its events (SSE; 204 when no turn runs; the `done` event ends it), and `POST /api/chat/cancel?session_id=…` stops it. Subscribe to `turn_cancelled` (section 4.4) to stop children when the user stops the parent. The bundled `subagent` plugin (`modules/subagent/`, `extensions.md` §8) is a complete example of all this.
+7. To follow a child's turn: `PATCH /api/sessions/<id>` with `{"workspace": "/abs/folder"}` sets its folder, `POST /api/chat` with `{"session_id","message"}` starts a turn, `GET /api/chat/stream?session_id=…&from=<n>` streams its events (SSE; 204 when no turn runs; the `done` event ends it), and `POST /api/chat/cancel?session_id=…` stops it. Subscribe to `turn_cancelled` (section 4.4) to stop children when the user stops the parent. The bundled `subagent` module (`modules/subagent/`, `modules.md` §8) is a complete example of all this.
 
 ## 6. Test it before installing
 
@@ -499,28 +499,28 @@ Feed lines in by hand. You should get exactly one JSON line back per input line:
 ```bash
 printf '%s\n' '{"type":"init"}' \
   '{"type":"tool","name":"roll","args":{"sides":6}}' \
-  | python3 plugin.py
+  | python3 module.py
 ```
 
 For `rpc`, pipe an `rpc` line the same way: `'{"type":"rpc","payload":{"action":"load"}}'` must print one line with `result` or `error`.
 
-For a hook plugin:
+For a hook module:
 
 ```bash
 printf '%s\n' '{"type":"init"}' \
   '{"type":"event","event":"before_tool_call","payload":{"tool":"bash","args":"{\"command\":\"git push --force\"}"}}' \
-  | node plugin.js
+  | node module.js
 ```
 
 Then install it and check:
 
-1. Copy the folder to `~/.zroagent/extensions/`.
-2. **Settings → Plugins → Reload.** The plugin appears with its tools and hooks. If it doesn't, read `~/.zroagent/daemon.log`; skipped plugins are logged with the reason.
+1. Copy the folder to `~/.zroagent/modules/`.
+2. **Settings → Modules → Reload.** The module appears with its tools and hooks. If it doesn't, read `~/.zroagent/daemon.log`; skipped modules are logged with the reason.
 3. Ask the model to use the tool, or trigger the hook, and watch the chat.
 
 ## 7. Checklist before you say it works
 
-- [ ] The folder contains `plugin.py`, `plugin.js`, `plugin.ts` or an executable `plugin`.
+- [ ] The folder contains `module.py`, `module.js`, `module.ts` or an executable `module`.
 - [ ] Piping `{"type":"init"}` prints exactly one valid JSON line and exits only when stdin closes.
 - [ ] Every code path prints exactly one line, flushed.
 - [ ] Nothing but JSON replies is written to stdout; logs go to stderr.
@@ -528,14 +528,14 @@ Then install it and check:
 - [ ] A bad input returns `{"error": …}` or `{"action":"allow"}`, never a stack trace or silence.
 - [ ] Hooks subscribed in `init` (including `turn_cancelled`) are all handled; unknown events and message types reply `allow`.
 - [ ] If the page calls `rpc`, every action replies `result` or `error`, and the payload is validated.
-- [ ] Anything slow (network) finishes in well under 10 seconds, or the plugin declares `"timeout"` in `init` (max 300) and has its own shorter deadline inside it. Startup work in `init` must finish within 30 seconds.
-- [ ] It appears under Settings → Plugins after Reload.
+- [ ] Anything slow (network) finishes in well under 10 seconds, or the module declares `"timeout"` in `init` (max 300) and has its own shorter deadline inside it. Startup work in `init` must finish within 30 seconds.
+- [ ] It appears under Settings → Modules after Reload.
 - [ ] Code that reads `context` copes with it being absent (`init`, `rpc`) and with `workspace` being `null`.
-- [ ] If tools are deferred, each one validates its own `args`; if pages are declared, the plugin `name` is URL-safe and `web/<path>` exists.
+- [ ] If tools are deferred, each one validates its own `args`; if pages are declared, the module `name` is URL-safe and `web/<path>` exists.
 
 ## 8. Limits to respect
 
-- Plugins are **not sandboxed**. They run with your user's permissions, so write them as carefully as any program you would run yourself, and only install plugins you trust.
-- A plugin that dies stays dead until the next Reload; calls to it return a tool error.
-- There is no built-in per-plugin settings UI. Read configuration from environment variables or a file inside your plugin folder (the working directory); to edit it from a page, use `rpc` (section 5.8).
-- One process per plugin, started once. Keep state in memory if you need it, but don't rely on it surviving a Reload.
+- Modules are **not sandboxed**. They run with your user's permissions, so write them as carefully as any program you would run yourself, and only install modules you trust.
+- A module that dies stays dead until the next Reload; calls to it return a tool error.
+- There is no built-in per-module settings UI. Read configuration from environment variables or a file inside your module folder (the working directory); to edit it from a page, use `rpc` (section 5.8).
+- One process per module, started once. Keep state in memory if you need it, but don't rely on it surviving a Reload.

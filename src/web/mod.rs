@@ -1,5 +1,5 @@
 mod api;
-mod ext;
+mod module_pages;
 mod guard;
 mod page;
 
@@ -58,8 +58,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/tools", get(api::get_tools))
         .route("/api/sessions/:id/tools/:name", post(api::run_tool))
         .route("/api/sessions/:id/compact", post(api::compact_session))
-        .route("/api/ext/:plugin/rpc", post(api::plugin_rpc))
-        .route("/api/extensions", get(api::get_extensions).post(api::reload_extensions))
+        .route("/api/modules/:name/rpc", post(api::module_rpc))
+        .route("/api/modules", get(api::get_modules).post(api::reload_modules))
         .route("/api/agent/default", get(api::get_default_agent_settings))
         .route(
             "/api/agent",
@@ -71,7 +71,7 @@ pub fn create_router(state: AppState) -> Router {
         )
         // Plain files: no build step, no bundler.
         .route("/assets/*path", get(page::asset))
-        .route("/ext/:plugin/*path", get(ext::file))
+        .route("/modules/:name/*path", get(module_pages::file))
         // No bundler: a stale copy would hide a CSS or fragment change, so always revalidate.
         .layer(middleware::map_response(no_cache))
         .layer(middleware::from_fn(guard::same_origin))
@@ -94,6 +94,36 @@ mod tests {
     use axum::http::StatusCode;
     use serde_json::json;
     use tower::ServiceExt;
+
+    /// Spacing, type and corners come from the scale in theme.css, in the app and in the
+    /// bundled modules' pages.
+    #[test]
+    fn styles_use_the_shared_scale() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = vec![root.join("src/web/page/styles/app.css"), root.join("src/web/page/styles/module.css")];
+        for module in std::fs::read_dir(root.join("modules")).unwrap() {
+            let web = module.unwrap().path().join("web");
+            files.extend(std::fs::read_dir(web).into_iter().flatten().map(|file| file.unwrap().path()));
+        }
+        let scaled = |property: &str| {
+            ["padding", "margin", "gap", "row-gap", "column-gap", "border-radius", "font", "font-size"].iter().any(|name| {
+                property == *name || (matches!(*name, "padding" | "margin") && property.starts_with(&format!("{name}-")))
+            })
+        };
+        let mut raw = Vec::new();
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            for declaration in text.split([';', '{', '}', '"']) {
+                let Some((property, value)) = declaration.trim().split_once(':') else { continue };
+                // A pixel or two is a nudge, not spacing.
+                let pixels = value.split([' ', '/']).filter_map(|word| word.strip_suffix("px")?.parse::<i32>().ok());
+                if scaled(property.trim()) && pixels.into_iter().any(|size| size.abs() > 2) {
+                    raw.push(format!("{}: {}", file.display(), declaration.trim()));
+                }
+            }
+        }
+        assert!(raw.is_empty(), "use the tokens in theme.css:\n{}", raw.join("\n"));
+    }
 
     #[tokio::test]
     async fn assets_and_page_are_never_cached_stale() {
@@ -320,7 +350,7 @@ mod tests {
         assert_eq!(status, 400, "the last provider stays");
     }
 
-    /// A plugin serves files from its own `web/` folder and nothing outside it.
+    /// A module serves files from its own `web/` folder and nothing outside it.
     /// The kinds the settings page offers, and a provider checked against its kind.
     #[tokio::test]
     async fn provider_kinds_are_listed_and_enforced() {
@@ -386,14 +416,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plugin_pages_are_served_from_web_and_nothing_else() {
-        use crate::backend::extensions::Extension;
+    async fn module_pages_are_served_from_web_and_nothing_else() {
+        use crate::backend::modules::Module;
         let dir = tempfile::tempdir().unwrap();
-        let plugin = tempfile::tempdir().unwrap();
-        let root = plugin.path();
+        let module = tempfile::tempdir().unwrap();
+        let root = module.path();
         std::fs::create_dir_all(root.join("web/sub")).unwrap();
         std::fs::write(
-            root.join("plugin.py"),
+            root.join("module.py"),
             r#"
 import json, sys
 for line in sys.stdin:
@@ -409,7 +439,7 @@ for line in sys.stdin:
         let store = std::sync::Arc::new(crate::backend::store::Store::open(dir.path()).unwrap());
         let manager = std::sync::Arc::new(ChatManager::new(store.clone()).unwrap());
         manager
-            .set_extensions(vec![std::sync::Arc::new(Extension::start(root.to_path_buf()).await.unwrap())])
+            .set_modules(vec![std::sync::Arc::new(Module::start(root.to_path_buf()).await.unwrap())])
             .await;
         let app = create_router(AppState {
             chat_manager: manager,
@@ -430,29 +460,29 @@ for line in sys.stdin:
             }
         };
 
-        let (status, headers, body) = get("/ext/pg/index.html").await;
+        let (status, headers, body) = get("/modules/pg/index.html").await;
         assert_eq!((status, body.as_str()), (StatusCode::OK, "<h1>hi</h1>"));
         assert_eq!(headers[axum::http::header::CONTENT_TYPE], "text/html");
         assert_eq!(headers[CACHE_CONTROL], "no-cache");
-        assert_eq!(get("/ext/pg/sub/a.txt").await.2, "deep");
+        assert_eq!(get("/modules/pg/sub/a.txt").await.2, "deep");
 
-        // Outside `web/`, through a symlink, missing, or a plugin that has no pages: all 404.
-        for uri in ["/ext/pg/..%2Fsecret.txt", "/ext/pg/%2e%2e/secret.txt", "/ext/pg/link", "/ext/pg/nope", "/ext/other/index.html"] {
+        // Outside `web/`, through a symlink, missing, or a module that has no pages: all 404.
+        for uri in ["/modules/pg/..%2Fsecret.txt", "/modules/pg/%2e%2e/secret.txt", "/modules/pg/link", "/modules/pg/nope", "/modules/other/index.html"] {
             assert_eq!(get(uri).await.0, StatusCode::NOT_FOUND, "{uri}");
         }
         // The page list reaches the browser with its URL.
-        let (_, _, listing) = get("/api/extensions").await;
-        assert!(listing.contains("/ext/pg/index.html"), "{listing}");
+        let (_, _, listing) = get("/api/modules").await;
+        assert!(listing.contains("/modules/pg/index.html"), "{listing}");
     }
 
-    /// A plugin's page can call its plugin; the answer is JSON and a refusal is a 400 with text.
+    /// A module's page can call its module; the answer is JSON and a refusal is a 400 with text.
     #[tokio::test]
-    async fn a_plugin_page_can_call_its_plugin() {
-        use crate::backend::extensions::Extension;
+    async fn a_module_page_can_call_its_module() {
+        use crate::backend::modules::Module;
         let dir = tempfile::tempdir().unwrap();
-        let plugin = tempfile::tempdir().unwrap();
+        let module = tempfile::tempdir().unwrap();
         std::fs::write(
-            plugin.path().join("plugin.py"),
+            module.path().join("module.py"),
             r#"
 import json, sys
 for line in sys.stdin:
@@ -470,7 +500,7 @@ for line in sys.stdin:
         let store = std::sync::Arc::new(crate::backend::store::Store::open(dir.path()).unwrap());
         let manager = std::sync::Arc::new(ChatManager::new(store.clone()).unwrap());
         manager
-            .set_extensions(vec![std::sync::Arc::new(Extension::start(plugin.path().to_path_buf()).await.unwrap())])
+            .set_modules(vec![std::sync::Arc::new(Module::start(module.path().to_path_buf()).await.unwrap())])
             .await;
         let app = create_router(AppState {
             chat_manager: manager,
@@ -478,19 +508,19 @@ for line in sys.stdin:
             store,
         });
 
-        let (status, body) = call(&app, "POST", "/api/ext/rp/rpc", json!({"action": "status"})).await;
+        let (status, body) = call(&app, "POST", "/api/modules/rp/rpc", json!({"action": "status"})).await;
         assert_eq!((status, body), (StatusCode::OK, json!({"got": {"action": "status"}})));
-        assert_eq!(call(&app, "POST", "/api/ext/rp/rpc", json!({"fail": true})).await.0, StatusCode::BAD_REQUEST);
-        assert_eq!(call(&app, "POST", "/api/ext/nobody/rpc", json!({})).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(call(&app, "POST", "/api/modules/rp/rpc", json!({"fail": true})).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(call(&app, "POST", "/api/modules/nobody/rpc", json!({})).await.0, StatusCode::BAD_REQUEST);
     }
 
-    /// A script can run a tool in a chat: built-in, deferred plugin tool, guarded by hooks, or refused.
+    /// A script can run a tool in a chat: built-in, deferred module tool, guarded by hooks, or refused.
     #[tokio::test]
     async fn a_tool_can_be_run_in_a_chat_from_outside_a_turn() {
-        use crate::backend::extensions::Extension;
-        let (dir, plugin, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        use crate::backend::modules::Module;
+        let (dir, module, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         std::fs::write(
-            plugin.path().join("plugin.py"),
+            module.path().join("module.py"),
             r#"
 import json, sys
 for line in sys.stdin:
@@ -510,7 +540,7 @@ for line in sys.stdin:
         let store = std::sync::Arc::new(crate::backend::store::Store::open(dir.path()).unwrap());
         let manager = std::sync::Arc::new(ChatManager::new(store.clone()).unwrap());
         manager
-            .set_extensions(vec![std::sync::Arc::new(Extension::start(plugin.path().to_path_buf()).await.unwrap())])
+            .set_modules(vec![std::sync::Arc::new(Module::start(module.path().to_path_buf()).await.unwrap())])
             .await;
         let app = create_router(AppState {
             chat_manager: manager,
