@@ -877,7 +877,11 @@ const zroSettings = (() => {
     });
     openTab(localStorage.getItem(TAB_KEY));
 
-    const unsaved = () => model.isDirty() || agent.isDirty() || [...modelSections.values()].some((section) => section.isDirty());
+    const unsaved = () => {
+    const choice = modelForm.elements.choice.value;
+    const modelDirty = choice !== modelSavedChoice;
+    return modelDirty || agent.isDirty() || [...modelSections.values()].some((section) => section.isDirty());
+  };
 
     // Every way out comes through here, so edits are not lost by a stray Escape.
     function leave() {
