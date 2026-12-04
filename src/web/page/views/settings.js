@@ -1,11 +1,12 @@
-// Settings view: one tab per section, each saved on its own.
+// Settings, a modal over the chat: one tab per section, each saved on its own.
 const zroSettings = (() => {
   const SECTIONS = ["provider", "agent", "modules"];
   const TAB_KEY = "zro.settings.tab";
   const LIMIT = 20000; // validate_agent_settings in src/backend/agent/mod.rs
 
   function say(section, message, error = false) {
-    const status = section.querySelector(".status");
+    // The section's own line, not one belonging to a form nested in it (a provider card's).
+    const status = section.querySelector(":scope > .status, :scope > .actions > .status");
     status.textContent = message;
     status.classList.toggle("error", error);
   }
@@ -100,7 +101,7 @@ const zroSettings = (() => {
     return { fill, set, isDirty: () => snapshot() !== baseline };
   }
 
-  async function create({ onSaved } = {}) {
+  async function create({ onSaved, onPage, onClose } = {}) {
     const { api } = zroApi;
     const root = await zroFragments.load("settings");
     root.querySelector("#settings-body").append(
@@ -142,7 +143,7 @@ const zroSettings = (() => {
         logins.delete(id);
       }
       providerList.replaceChildren(...providers.map(providerRow));
-      void suggestModels();
+      void attempt(modelForm, suggestModels);
     }
 
     function providerRow(provider) {
@@ -229,7 +230,7 @@ const zroSettings = (() => {
         timer = setTimeout(async () => {
           // The panel lives as long as the Providers tab is on screen.
           if (mine !== run) return;
-          if (root.hidden || $("section-provider").hidden) return close();
+          if (!root.open || $("section-provider").hidden) return close();
           const next = await api.loginStatus(id).catch((error) => ({ state: "failed", error: error.message }));
           if (mine === run) handle(next, mine);
         }, 2000);
@@ -641,24 +642,59 @@ const zroSettings = (() => {
     });
 
     // ---- agent: the model new chats start with, and how the agent behaves
+    // The default is a provider and one of its models, since two providers may serve the same
+    // name. New chats use the default provider, so choosing here sets both.
     const modelForm = $("model-form");
-    const modelInput = zroDropdown.create({
+    const choiceOf = (provider, name) => JSON.stringify([provider, name]);
+    const modelPicker = zroDropdown.create({
       label: "Default model",
-      editable: true,
-      attrs: { name: "model", required: true },
+      placeholder: "Choose a model",
+      onChange: (value) => {
+        const field = modelForm.elements.choice;
+        field.value = value;
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      },
     });
-    $("model-dropdown").replaceWith(modelInput.element);
+    $("model-dropdown").replaceWith(modelPicker.element);
 
-    const model = bindForm(modelForm, async (values, fill) => {
-      await api.saveConfig({ model: values.model.trim() });
-      fill(await api.config());
-      await onSaved?.();
-    });
+    const model = bindForm(
+      modelForm,
+      async (values) => {
+        const [provider, name] = JSON.parse(values.choice);
+        if (!providers.find((p) => p.id === provider)?.default) await api.makeDefaultProvider(provider);
+        await api.saveConfig({ model: name });
+        model.fill({ choice: values.choice });
+        showProviders(await api.providers());
+        await onSaved?.();
+      },
+      () => modelPicker.setValue(modelForm.elements.choice.value),
+    );
 
-    // Suggestions come from the default provider; the field stays editable if they cannot load.
+    // Every provider's models, as the chat's picker offers them. The list fills as each
+    // provider answers; one that cannot be reached offers the names its owner listed.
     async function suggestModels() {
-      const names = await api.models().catch(() => []);
-      modelInput.setOptions(names.map((id) => ({ value: id, label: id })));
+      const saved = (await api.config()).model;
+      const current = providers.find((p) => p.default)?.id ?? "";
+      if (!model.isDirty()) model.fill({ choice: choiceOf(current, saved) });
+      const lists = {};
+      const offer = () =>
+        modelPicker.setOptions(
+          providers.map((p) => {
+            const listed = lists[p.id] ?? [];
+            const names = listed.length
+              ? listed.filter((name) => !Array.isArray(p.shown_models) || p.shown_models.includes(name))
+              : (p.shown_models ?? []);
+            const all = p.id === current && saved && !names.includes(saved) ? [...names, saved] : names;
+            return { group: p.name, options: all.map((name) => ({ value: choiceOf(p.id, name), label: name })) };
+          }),
+        );
+      offer();
+      await Promise.all(
+        providers.map(async (p) => {
+          lists[p.id] = await api.models(p.id).catch(() => []);
+          offer();
+        }),
+      );
     }
 
     const agentForm = $("agent-form");
@@ -692,13 +728,12 @@ const zroSettings = (() => {
 
     const toolRow = (tool) => row(tool.name, tool.description, tool.deferred ? [badge("deferred", DEFERRED_HINT)] : []);
 
+    // A module's page opens inside the app, where the sidebar opens it too.
     function pageLink(page) {
-      const link = document.createElement("a");
-      link.href = page.url;
-      link.target = "_blank";
-      link.rel = "noopener";
-      link.textContent = `${page.title} ↗`;
-      return link;
+      return actionButton(page.title, () => {
+        leave();
+        onPage?.(page.url);
+      });
     }
 
     function moduleCard(module, toolList) {
@@ -710,12 +745,29 @@ const zroSettings = (() => {
       name.textContent = module.name;
       const hooks = module.hooks.map((hook) => badge(hook, "", true));
       head.append(name, ...hooks, ...(module.pages ?? []).map(pageLink));
-      const own = document.createElement("ul");
-      own.className = "list";
-      fillList(own, toolList.filter((tool) => tool.source === module.name).map(toolRow), "No tools");
-      item.append(head, own);
-      if (module.lua) item.append(scriptList(module.name));
+      item.append(head);
+      const tools = toolList.filter((tool) => tool.source === module.name);
+      if (tools.length) {
+        const own = document.createElement("ul");
+        own.className = "list";
+        own.replaceChildren(...tools.map(toolRow));
+        item.append(fold(module.name, `Tools (${tools.length})`, own));
+      }
+      if (module.lua) item.append(fold(module.name, "Files", scriptList(module.name)));
       return item;
+    }
+
+    // What was unfolded stays so when the cards are drawn again (a restore, a reload).
+    const unfolded = new Set();
+    function fold(module, label, content) {
+      const key = `${module}/${label.split(" ")[0]}`;
+      const details = document.createElement("details");
+      details.open = unfolded.has(key);
+      details.addEventListener("toggle", () => (details.open ? unfolded.add(key) : unfolded.delete(key)));
+      const summary = document.createElement("summary");
+      summary.textContent = label;
+      details.append(summary, content);
+      return details;
     }
 
     // A Lua module's files, with the way back from a change. It needs no agent tool to work.
@@ -784,32 +836,43 @@ const zroSettings = (() => {
     });
     // Arrow keys move between tabs, as in any tab bar.
     root.querySelector(".tabs").addEventListener("keydown", (event) => {
-      const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+      const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key];
       if (!step) return;
+      event.preventDefault();
       const next = tabs[(tabs.indexOf(document.activeElement) + step + tabs.length) % tabs.length];
       openTab(next.dataset.tab);
       next.focus();
     });
     openTab(localStorage.getItem(TAB_KEY));
 
-    $("close-settings").addEventListener("click", () => {
-      location.hash = "";
+    const unsaved = () => model.isDirty() || agent.isDirty() || [...modelSections.values()].some((section) => section.isDirty());
+
+    // Every way out comes through here, so edits are not lost by a stray Escape.
+    function leave() {
+      if (unsaved() && !window.confirm("Close settings and discard the unsaved changes?")) return;
+      onClose();
+    }
+    $("close-settings").addEventListener("click", leave);
+    root.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      leave();
     });
+    // The browser may close a dialog on its own (a second Escape); the address must follow.
+    root.addEventListener("close", () => onClose());
 
     window.addEventListener("beforeunload", (event) => {
-      const sections = [...modelSections.values()];
-      if (model.isDirty() || agent.isDirty() || sections.some((section) => section.isDirty())) event.preventDefault();
+      if (unsaved()) event.preventDefault();
     });
 
     return {
       root,
+      leave,
       async show() {
         await Promise.all([
           attempt(providerBar, async () => {
             kinds = await api.providerKinds().catch(() => kinds);
             showProviders(await api.providers());
           }),
-          attempt(modelForm, async () => model.fill(await api.config())),
           attempt(workspace, async () => showFolders(await api.workspaces())),
           attempt(agentForm, async () => agent.fill(await api.mainAgent())),
           loadTools(),

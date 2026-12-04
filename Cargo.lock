@@ -3651,6 +3651,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "zro-skills"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "zro-subagent"
 version = "0.1.0"
 dependencies = [

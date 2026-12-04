@@ -58,6 +58,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/tools", get(api::get_tools))
         .route("/api/sessions/:id/tools/:name", post(api::run_tool))
         .route("/api/sessions/:id/compact", post(api::compact_session))
+        .route("/api/sessions/:id/commands", get(api::get_commands))
         .route("/api/modules/:name/rpc", post(api::module_rpc))
         .route("/api/modules/:name/scripts", get(api::get_scripts))
         .route("/api/modules/:name/scripts/:file", post(api::change_script))

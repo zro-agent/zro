@@ -79,6 +79,7 @@ A module can also:
 All of them build with `cargo build` and install themselves on start. They are ordinary modules, so the core never links their code.
 
 - **Basic** (`modules/basic`): `read`, `bash`, `edit` and `write`, written in Lua and run by zro itself, so nothing needs installing. Edit a file in `~/.zroagent/modules/basic/` and the next call uses it; your edits survive upgrades, and **Settings → Modules** restores the shipped copy.
+- **Skills** (`modules/skills`): written how-tos. Put a `SKILL.md` in `~/.zroagent/skills/<name>/`, or `.zro/skills/<name>/` in a project. The agent loads one when a task calls for it, or you type `/<name>`. `/compact` in the same menu shrinks the chat.
 - **MCP** (`modules/mcp`): connect MCP servers, local commands or remote URLs with OAuth sign-in. Their tools show up to the model as deferred tools, found on demand.
 - **Subagents** (`modules/subagent`): `subagent_start`, `subagent_result`, `subagent_cancel`, `subagent_list`. Each subagent is a hidden child chat that works in parallel, with depth and parallelism limits and optional personas.
 - **Memory** (`modules/memory`): facts that last across chats, kept per folder in `.zro/memory.jsonl`. It adds the matching ones to each turn and learns new ones after it (its page lists, edits and forgets them), which costs **one extra model call per turn**; `{"capture": false}` in `~/.zroagent/modules/memory/config.json` turns learning off.

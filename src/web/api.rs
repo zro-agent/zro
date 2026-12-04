@@ -2,6 +2,7 @@ use super::AppState;
 use crate::backend::auth::{self, LOGINS, LoginStatus};
 use crate::backend::config::AppConfig;
 use crate::backend::lua;
+use crate::backend::modules::SlashCommand;
 use crate::backend::provider::{self, Auth};
 use crate::backend::workspace::Workspace;
 use crate::backend::{
@@ -452,6 +453,14 @@ pub(super) async fn get_messages(
         .await
         .map_err(not_found)?;
     Ok(Json(MessagesResponse { messages, running, context }))
+}
+
+/// The `/` commands the modules offer this chat.
+pub(super) async fn get_commands(
+    State(state): State<AppState>,
+    UrlPath(session_id): UrlPath<String>,
+) -> Result<Json<Vec<SlashCommand>>, (StatusCode, String)> {
+    state.chat_manager.commands(&session_id).await.map(Json).map_err(not_found)
 }
 
 /// Replaces the chat's transcript with a summary the model writes.

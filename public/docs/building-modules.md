@@ -2,9 +2,62 @@
 
 This guide is written so a person or an LLM can build a working zrocore module from it alone. Follow it literally. The exact protocol reference is `modules.md`; this file tells you what to write.
 
+## 0. Start here: a Lua module
+
+Write Lua unless you need to keep something in memory, run in the background or call an
+HTTP API; for those, write a process module (§1 onwards). zro runs Lua itself, so nothing
+has to be installed. Save this as `~/.zroagent/modules/todos/module.lua`:
+
+```lua
+return {
+  name = "todos",
+  hooks = { "before_tool_call" },
+  tools = {
+    {
+      name = "count_todos",
+      description = "Count the TODO lines in one file of the workspace.",
+      workspace = true, -- offered only in a chat with a folder
+      parameters = {
+        type = "object",
+        properties = { path = { type = "string", description = "Path relative to the workspace." } },
+        required = { "path" },
+      },
+      run = function(args)
+        if type(args.path) ~= "string" then error("path is required", 0) end
+        local count = 0
+        for line in (zro.read(args.path) .. "\n"):gmatch("(.-)\n") do
+          if line:find("TODO", 1, true) then count = count + 1 end
+        end
+        return string.format("%d TODO line(s) in %s", count, args.path)
+      end,
+    },
+  },
+  -- Asked before every tool call. `payload.args` is the model's JSON, as a string.
+  event = function(event, payload, context)
+    if event == "before_tool_call" and payload.tool == "bash" and payload.args:find("push.-%-%-force") then
+      return { action = "block", reason = "force-pushing is not allowed here" }
+    end
+    return { action = "allow" }
+  end,
+}
+```
+
+Then **Settings → Modules → Reload modules**.
+
+- Every call runs the file afresh: no variable survives to the next call, and an edit to a
+  tool's code applies at once. Reload after changing names, descriptions or parameters.
+- There is no `io`, `os`, `require` or `load`. Use `zro` (`modules.md` §12).
+- There is no JSON library and no HTTP. `zro.exec` runs a shell command in the chat's folder.
+- Raise a tool error with `error("message", 0)`.
+- The hooks, their payloads and replies are those of §4.4, returned as tables.
+- To split a module into files, `zro.include("file.lua")`. Add `tests.lua` (see
+  `modules/basic/tests.lua`) if the Improve page should be able to check changes.
+
+**The rest of this guide is about process modules**, except where it says otherwise.
+
 ## 1. What a module is
 
-A module is a **folder** containing **one script**. zrocore starts the script once, keeps it running, and talks to it by writing **one JSON object per line to its stdin** and reading **one JSON object per line from its stdout**. Every message gets exactly one reply line. There are four message types: `init`, `tool`, `event`, `rpc`. `tool` and `event` carry a `context` object naming the chat (section 4.5).
+A process module is a **folder** containing **one script**. zrocore starts the script once, keeps it running, and talks to it by writing **one JSON object per line to its stdin** and reading **one JSON object per line from its stdout**. Every message gets exactly one reply line. There are four message types: `init`, `tool`, `event`, `rpc`. `tool` and `event` carry a `context` object naming the chat (section 4.5).
 
 A module can do six things:
 
@@ -17,7 +70,7 @@ A module can do six things:
 | **Add a static page** | `pages` in the `init` reply, files in `web/` | Show a small UI in the chat sidebar that can call the app's API |
 | **Answer its page** | handle `{"type":"rpc"}` | Let the page read and write the module's own state (section 5.8) |
 
-For something small, a Lua module needs nothing installed (`modules.md` §12). A module can also **replace a `basic` tool** (`read`, `write`, `edit`, `bash`) by declaring a (non-deferred) tool with the same name, and can **defer** its tools (section 5.6) so a large set does not fill the prompt.
+A module can also **replace a `basic` tool** (`read`, `write`, `edit`, `bash`) by declaring a (non-deferred) tool with the same name, and can **defer** its tools (section 5.6) so a large set does not fill the prompt.
 
 A module cannot: add HTTP routes of its own or add model providers. It receives no chat history in messages, but it can read it, and start chats, through the app's own API (section 5.9). Its pages are static files, but they can call that API (section 5.7) and the module itself through `rpc` (section 5.8). Do not try the rest. If you need those, say so rather than faking it.
 
@@ -34,6 +87,7 @@ Inside the folder, the **first** match decides how it runs:
 
 | File | Command |
 |---|---|
+| `module.lua` | run by zro itself (§0) |
 | `module.py` | `python3 module.py` |
 | `module.ts` | `bun run module.ts` (needs `bun`) |
 | `module.js` | `bun run module.js`, else `node module.js` |
@@ -107,7 +161,7 @@ You reply with your registration:
 - `"deferred": true` on a tool hides it from the model until it searches for it. See section 5.6.
 - `pages` is optional: `[{"title": "...", "path": "index.html"}]`, files under `web/`. See section 5.7.
 - `"timeout": <seconds>` is optional: how long a `tool` call or `rpc` may take. Default 10, clamped to 1..300. Declare it only if a call can really take longer.
-- `hooks` may contain: `before_tool_call`, `after_tool_result`, `before_turn`, `after_turn`, `turn_cancelled`, `turn_ended`. Unknown names are ignored. Only subscribe to what you handle.
+- `hooks` may contain: `before_tool_call`, `after_tool_result`, `before_turn`, `after_turn`, `turn_cancelled`, `turn_ended`, `commands`. Unknown names are ignored. Only subscribe to what you handle.
 - `init` may take up to 30 seconds (you may start other programs there). If it is not answered in time or is malformed, the module is dropped and logged.
 
 ### 4.2 `tool`: when the model calls one of your tools
@@ -171,6 +225,7 @@ What each hook gets and what `block` / `modify` mean:
 | `before_turn` | `{"message":"user text"}` | Turn ends; `reason` is shown in the chat; nothing is saved | `{"message":"new text"}`: what the model reads this turn only; history keeps the original. `{"context":"…"}`: sent to the model as its own labelled block before the message, this turn only; the message is untouched. Prefer it for adding information; both may be given |
 | `after_turn` | `{"message":"…","reply":"…"}` | (ignored) | (ignored). Reply `allow`. |
 | `turn_cancelled` | `{"session_id":"…"}` | (ignored) | (ignored). Reply `allow`. |
+| `commands` | `{}`: the person typed `/` | (ignored) | `{"commands":[{"name","description"}]}`; act on `/name …` in `before_turn` |
 | `turn_ended` | `{"message":"…","reply":"…","status":"ok"\|"failed"\|"cancelled","error":null,"calls":[{"name","args","result"}]}`: every turn, however it ended | (ignored) | (ignored). Reply `allow`. |
 
 Gotchas:
@@ -520,7 +575,8 @@ Then install it and check:
 
 ## 7. Checklist before you say it works
 
-- [ ] The folder contains `module.py`, `module.js`, `module.ts` or an executable `module`.
+- [ ] The folder contains `module.lua`, `module.py`, `module.js`, `module.ts` or an executable `module`.
+- [ ] A Lua module appears after Reload and its tool answers; the points below about stdout and replies are for process modules.
 - [ ] Piping `{"type":"init"}` prints exactly one valid JSON line and exits only when stdin closes.
 - [ ] Every code path prints exactly one line, flushed.
 - [ ] Nothing but JSON replies is written to stdout; logs go to stderr.
@@ -535,7 +591,7 @@ Then install it and check:
 
 ## 8. Limits to respect
 
-- Modules are **not sandboxed**. They run with your user's permissions, so write them as carefully as any program you would run yourself, and only install modules you trust.
+- Process modules are **not sandboxed** (Lua ones are, except through `zro.exec`). They run with your user's permissions, so write them as carefully as any program you would run yourself, and only install modules you trust.
 - A module that dies stays dead until the next Reload; calls to it return a tool error.
 - There is no built-in per-module settings UI. Read configuration from environment variables or a file inside your module folder (the working directory); to edit it from a page, use `rpc` (section 5.8).
-- One process per module, started once. Keep state in memory if you need it, but don't rely on it surviving a Reload.
+- One process per process module, started once. Keep state in memory if you need it, but don't rely on it surviving a Reload.

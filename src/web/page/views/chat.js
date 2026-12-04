@@ -441,9 +441,91 @@ const zroChat = (() => {
       }
     }
 
+    // ---- commands: a message starting with `/`. `compact` is the app's own; the rest come from
+    // modules, which act on the message when it is sent.
+    const COMPACT = { name: "compact", description: "Replace this chat's history with a summary" };
+    const slash = $("slash");
+    let offered = null; // what the open menu chooses from
+    let shown = [];
+    let active = 0;
+
+    function closeSlash() {
+      slash.hidden = true;
+      offered = null;
+      composer.removeAttribute("aria-activedescendant");
+    }
+
+    function renderSlash() {
+      slash.replaceChildren(
+        ...shown.map((command, index) => {
+          const item = document.createElement("li");
+          item.id = `slash-${index}`;
+          item.role = "option";
+          item.setAttribute("aria-selected", index === active);
+          const name = document.createElement("strong");
+          name.textContent = `/${command.name}`;
+          const about = document.createElement("span");
+          about.textContent = command.description;
+          item.append(name, about);
+          // Keeps the focus, and so the menu, until the click lands.
+          item.addEventListener("mousedown", (event) => event.preventDefault());
+          item.addEventListener("click", () => choose(command));
+          return item;
+        }),
+      );
+      composer.setAttribute("aria-activedescendant", `slash-${active}`);
+      slash.children[active]?.scrollIntoView({ block: "nearest" });
+    }
+
+    async function updateSlash() {
+      const typed = () => composer.value.match(/^\/([\w-]*)$/)?.[1];
+      if (typed() === undefined) return closeSlash();
+      // Asked each time the menu opens: skills can be added at any moment.
+      offered ??= (sessionId ? api.commands(sessionId).catch(() => []) : Promise.resolve([])).then((found) => [COMPACT, ...found]);
+      const commands = await offered;
+      const prefix = typed();
+      if (prefix === undefined) return;
+      shown = commands.filter((command) => command.name.startsWith(prefix));
+      active = 0;
+      slash.hidden = !shown.length;
+      renderSlash();
+    }
+
+    function choose(command) {
+      closeSlash();
+      composer.value = command === COMPACT ? "" : `/${command.name} `;
+      autosize();
+      composer.focus();
+      if (command === COMPACT) void compact();
+    }
+
+    // The menu's keys; true when the key was its.
+    function slashKey(event) {
+      if (slash.hidden) return false;
+      const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+      if (step) {
+        active = (active + step + shown.length) % shown.length;
+        renderSlash();
+      } else if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+        choose(shown[active]);
+      } else if (event.key === "Escape") {
+        closeSlash();
+      } else {
+        return false;
+      }
+      event.preventDefault();
+      return true;
+    }
+
     async function submit() {
       const text = composer.value.trim();
       if (!text || send.disabled) return;
+      closeSlash();
+      if (text === "/compact") {
+        composer.value = "";
+        autosize();
+        return compact();
+      }
       const { provider, model } = parseModel(currentChoice());
       const target = await ensureSession();
       composer.value = "";
@@ -539,7 +621,10 @@ const zroChat = (() => {
       send.addEventListener("click", submit);
       stop.addEventListener("click", cancel);
       composer.addEventListener("input", autosize);
+      composer.addEventListener("input", () => void updateSlash());
+      composer.addEventListener("blur", closeSlash);
       composer.addEventListener("keydown", (event) => {
+        if (slashKey(event)) return;
         if (event.key === "Enter" && !event.shiftKey) {
           event.preventDefault();
           submit();
@@ -550,6 +635,7 @@ const zroChat = (() => {
     return {
       root,
       wire,
+      openPage: setPage,
       async show() {
         await loadSessions();
         if (!sessionId) await ensureSession();

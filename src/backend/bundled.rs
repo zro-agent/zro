@@ -14,11 +14,12 @@ use std::path::Path;
 struct Bundled;
 
 /// Each bundled module: its folder under `modules/` and its program, compiled by `build.rs`.
-const MODULES: [(&str, &[u8]); 4] = [
+const MODULES: [(&str, &[u8]); 5] = [
     ("mcp", include_bytes!(env!("ZRO_MCP_PROGRAM"))),
     ("subagent", include_bytes!(env!("ZRO_SUBAGENT_PROGRAM"))),
     ("memory", include_bytes!(env!("ZRO_MEMORY_PROGRAM"))),
     ("improve", include_bytes!(env!("ZRO_IMPROVE_PROGRAM"))),
+    ("skills", include_bytes!(env!("ZRO_SKILLS_PROGRAM"))),
 ];
 
 /// Bundled modules that are scripts, meant to be changed once installed.

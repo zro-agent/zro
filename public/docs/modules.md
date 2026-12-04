@@ -1,7 +1,8 @@
 # Module Requirements — the modules
 
-How a module process is found, started, talked to, and trusted.
-The host side is `backend/modules.rs` only. The core lists its two
+How a module is found, run, talked to, and trusted. Most of this file is the protocol
+of **process modules**; **Lua modules** run inside zro and are §12.
+The host side is `backend/modules.rs`, with Lua in `backend/lua.rs`. The core lists its two
 obligations (tool slot, hook slot) in `core.md`; nothing here required a change
 outside `modules.rs` plus one line in `agent/mod.rs` that installs the hook.
 
@@ -18,6 +19,7 @@ flowchart LR
     S --> U2["./.zroagent/modules/*/"]
     U1 --> D{which file?}
     U2 --> D
+    D -->|module.lua| LUA["run inside zro (§12)"]
     D -->|module.py| PY["python3 module.py"]
     D -->|module.ts| TS["bun run module.ts"]
     D -->|module.js| JS["bun run · node fallback"]
@@ -25,8 +27,7 @@ flowchart LR
     D -->|none| SKIP[skip + log]
 ```
 
-- Self-contained in a single `src/backend/modules.rs` module.
-- Uses `tokio::process::Command` and `serde_json`. No `rmcp`, no module crates (MCP lives in the bundled module, §7).
+- Process modules use `tokio::process::Command` and `serde_json`. No `rmcp`, no module crates (MCP lives in the bundled module, §7).
 - Scanned on startup and on `/reload`:
   - `~/.zroagent/modules/*/` (user installs)
   - `./.zroagent/modules/*/` (per project)
@@ -36,6 +37,7 @@ flowchart LR
 
 | File | Command |
 |---|---|
+| `module.lua` | run inside zro (§12) |
 | `module.py` | `python3 module.py` |
 | `module.ts` | `bun run module.ts` |
 | `module.js` | `bun run module.js`, else `node module.js` |
@@ -73,7 +75,7 @@ Module → host:
   change it by reloading the module.
 - `pages` is optional: static pages served from the module's `web/` folder (see §2.5).
 - `hooks` lists the events the module wants: `before_tool_call`, `after_tool_result`,
-  `before_turn`, `after_turn`, `turn_cancelled`, `turn_ended`. Unknown names are ignored.
+  `before_turn`, `after_turn`, `turn_cancelled`, `turn_ended`, `commands`. Unknown names are ignored.
 - `timeout` is optional: the seconds a `tool` call or an `rpc` may take for this
   module. Default `10`, clamped to `1..300`. It does not apply to `init` or events.
 - `init` itself gets `30` seconds, because a module may launch other programs while
@@ -118,6 +120,10 @@ Rules:
 - `after_turn` is a notification once a turn finished cleanly and was saved, with
   `{"message": "...", "reply": "..."}`. The reply is read and ignored; answer `allow`.
   It runs after the reply has reached the page, so a slow module never delays it.
+- `commands` is asked when the person types `/` in a chat: answer
+  `{"action":"modify","payload":{"commands":[{"name","description"}]}}`. The page offers
+  them beside its own `/compact`. Choosing one only types `/name `; act on it in
+  `before_turn`, by the message's first word.
 - `turn_ended` is a notification after every turn, however it went:
   `{"message", "reply", "status": "ok"|"failed"|"cancelled", "error", "calls":
   [{"name", "args", "result"}]}`. `result` is cut to 4,000 characters. Use it to learn
@@ -309,6 +315,9 @@ optional:
 
 ## 3. Process management
 
+Process modules only. A Lua module has no process: each call gets a fresh interpreter,
+under the same timeouts, and calls run side by side.
+
 ```mermaid
 stateDiagram-v2
     [*] --> Spawned: folder matched
@@ -369,11 +378,11 @@ stateDiagram-v2
 `git push --force` (§5.2), turn hooks, deferred tools, pages, `rpc` and a module that reads its chat's `context` (§5.9). Copy a recipe into
 `~/.zroagent/modules/<name>/`, hit *Reload modules*, and it is live.
 
-The two bundled modules (§7 `modules/mcp/`, §8 `modules/subagent/`) are larger real-world
-examples: MCP uses deferred tools, a page and `rpc` together; Subagents uses the chat
+The bundled modules are larger examples: `basic` in Lua (`modules/basic/`), and MCP (§7),
+Subagents (§8), Memory (§9) and Improve (§10) as Rust processes. MCP uses deferred tools, a page and `rpc` together; Subagents uses the chat
 `context`, the app's API (`ZRO_API_URL`), per-chat overrides and the `turn_cancelled` hook.
 
-The contract is small on purpose: read a line, match `type`, write a line. A module that
+The process contract is small on purpose: read a line, match `type`, write a line. A module that
 needs more than that is doing something the core should own.
 
 ## 7. Bundled module: MCP
@@ -497,7 +506,8 @@ either. Improve itself never applies a change.
 
 ## 12. Lua modules
 
-A folder with `module.lua` is run by zro itself. Every call gets a fresh interpreter, so
+A folder with `module.lua` is run by zro itself (it wins over any other entry file).
+Memory is capped at 256 MB. Every call gets a fresh interpreter, so
 calls run side by side, an edit applies to the next call, and nothing is kept between
 calls. `module.lua` returns a table:
 
@@ -530,7 +540,28 @@ Settings → Modules restores it. An upgrade replaces only the files you have no
 The agent has a shell and can reach these files and the app's API, so none of this is a
 security boundary against it.
 
-## 13. Out of scope
+## 13. Bundled module: Skills
+
+`zro-skills` (crate `modules/skills/`). A skill is a folder with `SKILL.md`:
+
+```markdown
+---
+name: review
+description: Check the last change for mistakes
+---
+Read the diff, then ...
+```
+
+- Looked for in `~/.zroagent/skills/*/`, then the chat folder's `.zro/skills/*/`, which wins
+  on a name clash. Without front matter the folder name and first text line are used. Names
+  are letters, digits, `-`, `_`; `compact` is taken. Read afresh each time: no reload.
+- `before_turn` lists the names and descriptions as `context`; the `use_skill(name)` tool
+  returns the text and the skill's folder.
+- A message starting `/name` is replaced, for that turn, by the skill and the rest of the
+  message. History keeps what was typed, so a later turn no longer sees the skill's text.
+- A project's skills are instructions from that project: open folders you trust.
+
+## 14. Out of scope
 
 - HTTP routes of a module's own (pages are static files; they call the app's API).
 - Binary protocols, streaming partial tool output.

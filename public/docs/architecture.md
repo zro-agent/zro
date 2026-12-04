@@ -271,6 +271,7 @@ flowchart TD
 | `/api/modules` | GET | `get_modules` | loaded modules, their pages `{title, path, url}` + tool names |
 | `/modules/:name/*path` | GET | module pages | read-only files from the module's `web/` folder, `no-cache`, same guard |
 | `/api/modules` | POST | `reload_modules` | reload modules, rebuild idle agents |
+| `/api/sessions/:id/commands` | GET | `get_commands` | the `/` commands modules offer this chat: `[{name, description}]` |
 | `/api/sessions/:id/compact` | POST | `compact_session` | replaces the chat's history with a summary the model writes; `200 {used, window}`, `400` while a turn runs. A chat also does this itself before a turn once it holds 80% of the window; the turn stream then carries `compacted`, and `usage` after each turn |
 | `/api/sessions/:id/tools/:name` | POST | `run_tool` | runs one tool in a chat outside a turn (a module's script); the chat's tool list and the hooks apply; `200 {result}` or `400` with the reason |
 | `/api/modules/:name/scripts` | GET | `get_scripts` | a Lua module's scripts: `[{file, content, changed, versions}]` |

@@ -1,5 +1,5 @@
 use crate::backend::agent::{AgentSettings, MainAgent, ToolCallRecord, ToolFilter};
-use crate::backend::modules::{Modules, SessionContext};
+use crate::backend::modules::{Modules, SessionContext, SlashCommand};
 use crate::backend::provider::ProviderConfig;
 use crate::backend::store::{ChatMessage, RESULT_ROLE, Store, StoredSession, TOOL_ROLE};
 use crate::backend::turn::{Busy, Turn};
@@ -780,6 +780,20 @@ impl ChatManager {
                 (None, false) => !summary.hidden,
             })
             .collect())
+    }
+
+    /// The `/` commands modules offer a chat. Read from the saved chat, so a running turn
+    /// does not hold it up.
+    pub async fn commands(&self, session_id: &str) -> Result<Vec<SlashCommand>> {
+        let stored = self.store.get_session(session_id)?.ok_or_else(|| anyhow!("Session not found"))?;
+        let context = SessionContext {
+            session_id: stored.id,
+            workspace: stored.workspace,
+            model: stored.model,
+            provider: stored.provider,
+            parent: stored.parent,
+        };
+        Ok(self.modules().await.for_session(&context, None).commands().await)
     }
 
     /// Runs one tool in a chat's folder, outside any turn (a module's script calling a tool).

@@ -22,6 +22,8 @@ const zroApi = (() => {
         method: "POST",
         body: JSON.stringify({ version }),
       }),
+    // The `/` commands modules offer this chat: [{name, description}].
+    commands: (id) => request(`/api/sessions/${id}/commands`),
     // Replaces the chat's history with a model-written summary; returns {used, window} in tokens.
     compact: (id) => request(`/api/sessions/${id}/compact`, { method: "POST" }),
     newSession: () => request("/api/session", { method: "POST", body: "{}" }),

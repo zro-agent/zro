@@ -17,7 +17,8 @@
     </div>
 
     <div id="composer-box" class="composer">
-      <textarea id="composer" rows="1" placeholder="Ask, or describe a task…"></textarea>
+      <ul id="slash" class="slash" role="listbox" aria-label="Commands" hidden></ul>
+      <textarea id="composer" rows="1" placeholder="Ask, describe a task, or type / for commands…" aria-controls="slash"></textarea>
       <div class="composer-actions">
         <span id="workspace-select"></span>
         <span id="model-select"></span>

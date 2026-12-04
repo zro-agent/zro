@@ -74,6 +74,14 @@ pub struct ModuleTool {
 /// name takes its place.
 pub const BASIC: &str = "basic";
 
+/// A command the composer offers when the message starts with `/`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SlashCommand {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
 /// A page a module serves from its `web/` folder, linked from the chat sidebar.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModulePage {
@@ -655,6 +663,21 @@ impl Modules {
         for module in self.modules.iter().filter(|module| module.wants("turn_cancelled")) {
             ask(module, "turn_cancelled", &json!({"session_id": session_id}), self.context.as_deref()).await;
         }
+    }
+
+    /// The `/` commands modules offer this chat: those subscribed to `commands` are asked, and
+    /// answer `modify` with `{"commands": [{"name", "description"}]}`.
+    pub async fn commands(&self) -> Vec<SlashCommand> {
+        let mut commands = Vec::new();
+        for module in self.modules.iter().filter(|module| module.wants("commands")) {
+            if let Verdict::Modify(patch) = ask(module, "commands", &json!({}), self.context.as_deref()).await {
+                match serde_json::from_value::<Vec<SlashCommand>>(patch["commands"].clone()) {
+                    Ok(offered) => commands.extend(offered),
+                    Err(error) => tracing::warn!(module = %module.name, %error, "Unusable command list"),
+                }
+            }
+        }
+        commands
     }
 
     /// Tells modules how a turn ended, however it ended. Their answers do not matter.
