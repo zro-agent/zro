@@ -3,11 +3,11 @@ name = "zrocore"
 version = "0.1.0"
 edition = "2024"
 
-# The bundled modules (modules/mcp, modules/subagent, modules/memory, modules/improve) are their own crates. build.rs compiles
+# The bundled modules (modules/mcp, modules/subagent, modules/memory, modules/improve, modules/skills) are their own crates. build.rs compiles
 # them separately and zrocore embeds the results, so `cargo build` and `cargo run` need no
-# extra step. skills is now a Lua script module (modules/skills/).
+# extra step.
 [workspace]
-members = ["modules/mcp", "modules/subagent", "modules/memory", "modules/improve"]
+members = ["modules/mcp", "modules/subagent", "modules/memory", "modules/improve", "modules/skills"]
 default-members = ["."]
 
 [dependencies]

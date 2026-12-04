@@ -1,7 +1,7 @@
 //! Modules that ship inside zrocore. Each lives under `modules/<name>/` as its own crate
 //! (see `build.rs`): zrocore embeds its `web/` folder and its compiled program, and puts
 //! both into `~/.zroagent/modules/<name>/` at startup. A module's own settings files are
-//! never touched. skills is a Lua script module installed from `modules/skills/*.lua`.
+//! never touched.
 
 use rust_embed::RustEmbed;
 use std::path::Path;
@@ -11,19 +11,19 @@ use std::path::Path;
 #[folder = "modules/"]
 #[include = "*/web/*"]
 #[include = "basic/*.lua"]
-#[include = "skills/*.lua"]
 struct Bundled;
 
 /// Each bundled module: its folder under `modules/` and its program, compiled by `build.rs`.
-const MODULES: [(&str, &[u8]); 4] = [
+const MODULES: [(&str, &[u8]); 5] = [
     ("mcp", include_bytes!(env!("ZRO_MCP_PROGRAM"))),
     ("subagent", include_bytes!(env!("ZRO_SUBAGENT_PROGRAM"))),
     ("memory", include_bytes!(env!("ZRO_MEMORY_PROGRAM"))),
     ("improve", include_bytes!(env!("ZRO_IMPROVE_PROGRAM"))),
+    ("skills", include_bytes!(env!("ZRO_SKILLS_PROGRAM"))),
 ];
 
 /// Bundled modules that are scripts, meant to be changed once installed.
-const SCRIPTS: [&str; 2] = [crate::backend::modules::BASIC, "skills"];
+const SCRIPTS: [&str; 1] = [crate::backend::modules::BASIC];
 
 /// Left in each folder this installs, so a later version knows it may replace the program.
 const MARKER: &str = ".bundled";

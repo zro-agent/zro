@@ -6,11 +6,12 @@
 use std::{env, path::PathBuf, process::Command};
 
 /// The bundled module crates: package name, and the env var that tells zrocore where the program is.
-const MODULES: [(&str, &str); 4] = [
+const MODULES: [(&str, &str); 5] = [
     ("zro-mcp", "ZRO_MCP_PROGRAM"),
     ("zro-subagent", "ZRO_SUBAGENT_PROGRAM"),
     ("zro-memory", "ZRO_MEMORY_PROGRAM"),
     ("zro-improve", "ZRO_IMPROVE_PROGRAM"),
+    ("zro-skills", "ZRO_SKILLS_PROGRAM"),
 ];
 
 fn main() {
