@@ -883,7 +883,6 @@ const zroSettings = (() => {
     }
 
     function showTools(toolList, loaded) {
-      fillList($("builtin-list"), toolList.filter((tool) => tool.source === "built-in").map(toolRow), "No core tools.");
       const empty = "No modules";
       fillList($("module-list"), loaded.modules.map(moduleCard), empty);
     }
