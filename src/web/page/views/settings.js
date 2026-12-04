@@ -150,19 +150,13 @@ const zroSettings = (() => {
       const item = document.createElement("li");
       item.className = provider.default ? "provider-card is-default" : "provider-card";
       const info = document.createElement("div");
-      info.className = "folder-info";
+      info.className = "provider-info";
       const name = document.createElement("strong");
       name.textContent = provider.name;
       name.append(badge(kindOf(provider).label, "", true));
       if (provider.default) name.append(badge("default"));
       if (provider.auth === "oauth") name.append(badge(provider.signed_in ? "signed in" : "signed out", "", !provider.signed_in));
       info.append(name);
-      for (const detail of [provider.base_url, provider.auth === "api_key" && (provider.api_key ? `Key ${provider.api_key}` : "No key")]) {
-        if (!detail) continue;
-        const line = document.createElement("span");
-        line.textContent = detail;
-        info.append(line);
-      }
       const actions = document.createElement("div");
       actions.className = "card-actions";
       if (provider.auth === "oauth") {
@@ -570,15 +564,10 @@ const zroSettings = (() => {
       const isDefault = path === folders.default;
       const item = document.createElement("li");
       item.className = "folder-row";
-      const info = document.createElement("div");
-      info.className = "folder-info";
       const name = document.createElement("strong");
       name.textContent = baseName(path);
       if (isDefault) name.append(badge("default"));
-      const full = document.createElement("span");
-      full.textContent = path;
-      info.append(name, full);
-      item.append(info);
+      item.append(name);
       if (!isDefault) item.append(folderAction("Make default", () => api.setDefaultWorkspace(path), "Default folder updated."));
       item.append(folderAction("Remove", () => api.removeWorkspace(path), "Folder removed."));
       return item;
