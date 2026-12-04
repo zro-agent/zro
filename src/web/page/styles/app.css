@@ -944,6 +944,7 @@ input.dd-trigger + .dd-caret {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1) var(--space-2);
+  min-height: calc(2 * (var(--space-2) + 1.5rem));
 }
 
 .module-card .list {
