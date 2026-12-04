@@ -47,7 +47,7 @@
   --pad-control: var(--space-1) var(--space-3);
   --pad-small: var(--space-0) var(--space-2);
   --pad-card: var(--space-3);
-  --width-page: 720px;
+  --width-page: 960px;
 
   color-scheme: dark;
 
