@@ -1,9 +1,0 @@
-# The bundled skills module: its own crate, like modules/mcp. build.rs compiles it
-# separately and zrocore embeds the program.
-[package]
-name = "zro-skills"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
-serde_json = "1.0"
