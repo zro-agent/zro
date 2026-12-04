@@ -391,7 +391,7 @@ const zroSettings = (() => {
       return modelSections.get(provider.id).element;
     }
 
-    // One provider's checklist. `saved` is what the server holds; Save lights up when the ticks differ.
+    // One provider's checklist. `saved` is what the server holds; changes autosave.
     // Its models load the first time it is opened.
     function modelSection(first) {
       let provider = first;
@@ -399,11 +399,12 @@ const zroSettings = (() => {
       const form = element.querySelector("form");
       const part = (name) => element.querySelector(`[data-${name}]`);
       const list = part("list");
-      const save = form.querySelector(".primary");
+      const status = form.querySelector(".status");
       let listed = [];
       let saved = new Set();
       let loaded = false;
       let loading = false;
+      let saving = false;
 
       const boxes = () => [...list.querySelectorAll("input")];
       const ticked = () => new Set(boxes().filter((box) => box.checked).map((box) => box.value));
@@ -415,7 +416,6 @@ const zroSettings = (() => {
       function sync() {
         const all = boxes();
         part("summary").textContent = all.length ? `Models (${ticked().size} of ${all.length} shown)` : "Models";
-        save.disabled = !isDirty();
       }
 
       const canList = () => kindOf(provider).can_list_models;
@@ -451,16 +451,17 @@ const zroSettings = (() => {
 
       async function load() {
         loading = true;
-        say(form, "Loading models…");
+        status.textContent = "Loading models…";
         try {
           listed = await api.models(provider.id);
           loaded = true;
           show(provider.shown_models);
-          say(form, "");
+          status.textContent = "";
         } catch (error) {
           listed = [];
           show(provider.shown_models);
-          say(form, error.message, true);
+          status.textContent = error.message;
+          status.classList.add("error");
         } finally {
           loading = false;
         }
@@ -469,8 +470,39 @@ const zroSettings = (() => {
       // Select all / Deselect all act on the rows the filter leaves visible.
       function setVisible(checked) {
         for (const box of boxes()) if (!box.closest("li").hidden) box.checked = checked;
-        say(form, "");
+        status.textContent = "";
         sync();
+        void autosave();
+      }
+
+      async function autosave() {
+        const now = ticked();
+        if (now.size === saved.size && [...now].every((name) => saved.has(name))) return;
+        if (saving) {
+          // A save is in progress; it will check again when it finishes.
+          return;
+        }
+        saving = true;
+        status.textContent = "Saving…";
+        status.classList.remove("error");
+        try {
+          const everything = listed.length > 0 && listed.every((name) => now.has(name));
+          const next = await api.setShownModels(provider.id, everything ? null : [...now]);
+          // Refresh the whole provider list so the Agent tab's model picker sees the change.
+          showProviders(next);
+          // The checklist for this provider will be refreshed by showProviders via its refresh() method.
+          provider = next.find((p) => p.id === provider.id) ?? provider;
+          saved = new Set(provider.shown_models ?? listed);
+          status.textContent = "Saved.";
+          await onSaved?.();
+        } catch (error) {
+          status.textContent = error.message;
+          status.classList.add("error");
+        } finally {
+          saving = false;
+          // If more changes arrived while we were saving, run again.
+          if (isDirty()) void autosave();
+        }
       }
 
       element.addEventListener("toggle", () => {
@@ -492,8 +524,9 @@ const zroSettings = (() => {
           list.append(modelRow(name, true));
         }
         input.value = "";
-        say(form, "");
+        status.textContent = "";
         sync();
+        void autosave();
       }
       part("add").addEventListener("click", addCustom);
       part("add-name").addEventListener("keydown", (event) => {
@@ -504,29 +537,9 @@ const zroSettings = (() => {
       part("all").addEventListener("click", () => setVisible(true));
       part("none").addEventListener("click", () => setVisible(false));
       list.addEventListener("change", () => {
-        say(form, "");
+        status.textContent = "";
         sync();
-      });
-      form.querySelector("[data-revert]").addEventListener("click", () => {
-        say(form, "");
-        show([...saved]);
-      });
-      form.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        save.disabled = true;
-        say(form, "Saving…");
-        try {
-          const now = ticked();
-          const everything = listed.length > 0 && listed.every((name) => now.has(name));
-          const next = await api.setShownModels(provider.id, everything ? null : [...now]);
-          provider = next.find((p) => p.id === provider.id) ?? provider;
-          show(provider.shown_models);
-          await onSaved?.();
-          say(form, "Saved.");
-        } catch (error) {
-          say(form, error.message, true);
-          sync();
-        }
+        void autosave();
       });
 
       return {
@@ -646,6 +659,10 @@ const zroSettings = (() => {
     // name. New chats use the default provider, so choosing here sets both.
     const modelForm = $("model-form");
     const choiceOf = (provider, name) => JSON.stringify([provider, name]);
+    let modelSaving = false;
+    let modelSavedChoice = "";
+    const modelStatus = modelForm.querySelector(".status");
+
     const modelPicker = zroDropdown.create({
       label: "Default model",
       placeholder: "Choose a model",
@@ -657,25 +674,40 @@ const zroSettings = (() => {
     });
     $("model-dropdown").replaceWith(modelPicker.element);
 
-    const model = bindForm(
-      modelForm,
-      async (values) => {
-        const [provider, name] = JSON.parse(values.choice);
+    // Autosave the default model when the picker changes.
+    modelForm.elements.choice.addEventListener("input", async () => {
+      const choice = modelForm.elements.choice.value;
+      if (choice === modelSavedChoice || modelSaving) return;
+      modelSaving = true;
+      modelStatus.textContent = "Saving…";
+      modelStatus.classList.remove("error");
+      try {
+        const [provider, name] = JSON.parse(choice);
         if (!providers.find((p) => p.id === provider)?.default) await api.makeDefaultProvider(provider);
         await api.saveConfig({ model: name });
-        model.fill({ choice: values.choice });
+        modelSavedChoice = choice;
         showProviders(await api.providers());
+        modelStatus.textContent = "Saved.";
         await onSaved?.();
-      },
-      () => modelPicker.setValue(modelForm.elements.choice.value),
-    );
+      } catch (error) {
+        modelStatus.textContent = error.message;
+        modelStatus.classList.add("error");
+      } finally {
+        modelSaving = false;
+      }
+    });
 
     // Every provider's models, as the chat's picker offers them. The list fills as each
     // provider answers; one that cannot be reached offers the names its owner listed.
     async function suggestModels() {
       const saved = (await api.config()).model;
       const current = providers.find((p) => p.default)?.id ?? "";
-      if (!model.isDirty()) model.fill({ choice: choiceOf(current, saved) });
+      const choice = choiceOf(current, saved);
+      if (modelForm.elements.choice.value !== choice) {
+        modelForm.elements.choice.value = choice;
+        modelSavedChoice = choice;
+        modelPicker.setValue(choice);
+      }
       const lists = {};
       const offer = () =>
         modelPicker.setOptions(
