@@ -831,8 +831,16 @@ const zroSettings = (() => {
       }
       item.append(fold(module.name, `Tools (${tools.length})`, toolList));
 
-      // Files: only for Lua modules.
-      if (module.lua) item.append(fold(module.name, "Files", scriptList(module.name)));
+      // Files: always show the section. Lua modules get the editable file list;
+      // other modules show a placeholder.
+      if (module.lua) {
+        item.append(fold(module.name, "Files", scriptList(module.name)));
+      } else {
+        const placeholder = document.createElement("ul");
+        placeholder.className = "list";
+        placeholder.replaceChildren(row("Not editable", "Only Lua modules expose their scripts for editing."));
+        item.append(fold(module.name, "Files", placeholder));
+      }
 
       return item;
     }
