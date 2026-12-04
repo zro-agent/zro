@@ -929,7 +929,7 @@ input.dd-trigger + .dd-caret {
   border-top: 1px solid var(--line);
 }
 
-/* One module: its name, hooks and pages on a line, its tools beneath. */
+/* One module: its name on top row, badges on second row, tools beneath. */
 .module-card {
   display: flex;
   flex-direction: column;
@@ -941,10 +941,20 @@ input.dd-trigger + .dd-caret {
 
 .module-head {
   display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.module-name-row {
+  display: flex;
+  align-items: center;
+}
+
+.module-badge-row {
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1) var(--space-2);
-  min-height: calc(2 * (var(--space-2) + 1.5rem));
+  gap: var(--space-1);
 }
 
 .module-card .list {

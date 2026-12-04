@@ -792,11 +792,18 @@ const zroSettings = (() => {
       const item = document.createElement("li");
       item.className = "module-card";
 
-      // Header: name, kind, hooks, pages, instructions.
+      // Header: name on top row, badges (kind, hooks, instructions) on second row.
       const head = document.createElement("div");
       head.className = "module-head";
+
+      const nameRow = document.createElement("div");
+      nameRow.className = "module-name-row";
       const name = document.createElement("strong");
       name.textContent = module.name;
+      nameRow.append(name);
+
+      const badgeRow = document.createElement("div");
+      badgeRow.className = "module-badge-row";
       const badges = [
         kindBadge(module.kind),
         ...module.hooks.map((hook) => badge(hook, "", true)),
@@ -804,7 +811,9 @@ const zroSettings = (() => {
       if (module.has_instructions) {
         badges.push(badge("instructions", "Adds to or replaces the agent's instructions."));
       }
-      head.append(name, ...badges);
+      badgeRow.append(...badges);
+
+      head.append(nameRow, badgeRow);
       item.append(head);
 
       // Pages: always show the section, even if empty.
