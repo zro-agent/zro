@@ -367,7 +367,12 @@ const zroChat = (() => {
       const label = $("context");
       label.hidden = $("compact").hidden = !usage;
       if (!usage) return;
-      const short = (n) => (n >= 1000 ? `${+(n / 1000).toFixed(1)}k` : `${n}`);
+      const short = (n) =>
+        n >= 1_000_000
+          ? `${+(n / 1_000_000).toFixed(1)}M`
+          : n >= 1000
+            ? `${+(n / 1000).toFixed(1)}k`
+            : `${n}`;
       const percent = Math.round((usage.used / usage.window) * 100);
       label.textContent = `${short(usage.used)} / ${short(usage.window)}`;
       label.title = `${percent}% of the context is used; the chat compacts itself at 80%`;
