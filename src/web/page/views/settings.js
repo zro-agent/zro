@@ -757,8 +757,7 @@ const zroSettings = (() => {
     const reloadButton = $("reload-modules");
 
     const DEFERRED_HINT = "Not listed up front: the model finds it with tool_search and runs it with use_tool.";
-
-    const toolRow = (tool) => row(tool.name, tool.description, tool.deferred ? [badge("deferred", DEFERRED_HINT)] : []);
+    const WORKSPACE_HINT = "Needs a workspace folder to be set.";
 
     // A module's page opens inside the app, where the sidebar opens it too.
     function pageLink(page) {
@@ -768,24 +767,73 @@ const zroSettings = (() => {
       });
     }
 
-    function moduleCard(module, toolList) {
+    // Kind badge for the module header.
+    function kindBadge(kind) {
+      const labels = {
+        lua: "Lua",
+        python: "Python",
+        typescript: "TypeScript",
+        javascript: "JavaScript",
+        binary: "Binary",
+      };
+      return badge(labels[kind] ?? kind, `Module kind: ${kind}`);
+    }
+
+    // Tool row with deferred/workspace badges. Handles both ToolScope (from api.tools)
+    // and ToolSummary (from module.tools in ModuleSummary).
+    function toolRow(tool) {
+      const badges = [];
+      if (tool.deferred) badges.push(badge("deferred", DEFERRED_HINT));
+      if (tool.workspace) badges.push(badge("workspace", WORKSPACE_HINT));
+      return row(tool.name, tool.description ?? "", badges);
+    }
+
+    function moduleCard(module) {
       const item = document.createElement("li");
       item.className = "module-card";
+
+      // Header: name, kind, hooks, pages, instructions.
       const head = document.createElement("div");
       head.className = "module-head";
       const name = document.createElement("strong");
       name.textContent = module.name;
-      const hooks = module.hooks.map((hook) => badge(hook, "", true));
-      head.append(name, ...hooks, ...(module.pages ?? []).map(pageLink));
-      item.append(head);
-      const tools = toolList.filter((tool) => tool.source === module.name);
-      if (tools.length) {
-        const own = document.createElement("ul");
-        own.className = "list";
-        own.replaceChildren(...tools.map(toolRow));
-        item.append(fold(module.name, `Tools (${tools.length})`, own));
+      const badges = [
+        kindBadge(module.kind),
+        ...module.hooks.map((hook) => badge(hook, "", true)),
+      ];
+      if (module.has_instructions) {
+        badges.push(badge("instructions", "Adds to or replaces the agent's instructions."));
       }
+      head.append(name, ...badges);
+      item.append(head);
+
+      // Pages: always show the section, even if empty.
+      if (module.pages.length) {
+        const pageList = document.createElement("ul");
+        pageList.className = "list";
+        pageList.replaceChildren(...module.pages.map((page) => row(page.title, "", [pageLink(page)])));
+        item.append(fold(module.name, `Pages (${module.pages.length})`, pageList));
+      } else {
+        const empty = document.createElement("ul");
+        empty.className = "list";
+        empty.replaceChildren(row("No pages", ""));
+        item.append(fold(module.name, "Pages", empty));
+      }
+
+      // Tools: always show the section, using the module's own tool summaries.
+      const tools = module.tools;
+      const toolList = document.createElement("ul");
+      toolList.className = "list";
+      if (tools.length) {
+        toolList.replaceChildren(...tools.map(toolRow));
+      } else {
+        toolList.replaceChildren(row("No tools", ""));
+      }
+      item.append(fold(module.name, `Tools (${tools.length})`, toolList));
+
+      // Files: only for Lua modules.
       if (module.lua) item.append(fold(module.name, "Files", scriptList(module.name)));
+
       return item;
     }
 
@@ -831,7 +879,7 @@ const zroSettings = (() => {
     function showTools(toolList, loaded) {
       fillList($("builtin-list"), toolList.filter((tool) => tool.source === "built-in").map(toolRow), "No core tools.");
       const empty = "No modules";
-      fillList($("module-list"), loaded.modules.map((module) => moduleCard(module, toolList)), empty);
+      fillList($("module-list"), loaded.modules.map(moduleCard), empty);
     }
 
     const loadTools = () =>

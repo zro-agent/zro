@@ -798,11 +798,34 @@ async fn decide(modules: Vec<Arc<Module>>, event: HookEvent, context: Option<&Va
 #[derive(Debug, Clone, Serialize)]
 pub struct ModuleSummary {
     pub name: String,
-    pub tools: Vec<String>,
+    pub kind: ModuleKind,
+    pub tools: Vec<ToolSummary>,
     pub hooks: Vec<String>,
     pub pages: Vec<PageLink>,
     /// A Lua module, whose scripts can be changed and restored.
     pub lua: bool,
+    /// Whether the module contributes to the agent's instructions.
+    pub has_instructions: bool,
+}
+
+/// The kind of module: how it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ModuleKind {
+    Lua,
+    Python,
+    TypeScript,
+    JavaScript,
+    Binary,
+}
+
+/// A tool a module declared, with enough detail for the settings page.
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolSummary {
+    pub name: String,
+    pub description: String,
+    pub deferred: bool,
+    pub workspace: bool,
 }
 
 /// A page to open from the sidebar: its title and where it is served.
@@ -827,9 +850,19 @@ impl ModuleList {
                 .modules
                 .iter()
                 .map(|module| ModuleSummary {
+                    kind: module_kind(module),
                     lua: matches!(module.backend, Backend::Lua),
                     name: module.name.clone(),
-                    tools: module.tools.iter().map(|tool| tool.name.clone()).collect(),
+                    tools: module
+                        .tools
+                        .iter()
+                        .map(|tool| ToolSummary {
+                            name: tool.name.clone(),
+                            description: tool.description.clone(),
+                            deferred: tool.deferred,
+                            workspace: tool.workspace,
+                        })
+                        .collect(),
                     hooks: module.hooks.clone(),
                     pages: module
                         .pages
@@ -840,9 +873,29 @@ impl ModuleList {
                             url: format!("/modules/{}/{}", module.name, page.path.trim_start_matches('/')),
                         })
                         .collect(),
+                    has_instructions: module.instructions.is_some(),
                 })
                 .collect(),
             tools: modules.declared().into_iter().map(|(_, tool)| tool.name).collect(),
+        }
+    }
+}
+
+/// Determines the module kind from its backend and entry file.
+fn module_kind(module: &Module) -> ModuleKind {
+    match &module.backend {
+        Backend::Lua => ModuleKind::Lua,
+        Backend::Process(_) => {
+            // Detect from the entry file name in the module directory.
+            if module.dir.join("module.py").is_file() {
+                ModuleKind::Python
+            } else if module.dir.join("module.ts").is_file() {
+                ModuleKind::TypeScript
+            } else if module.dir.join("module.js").is_file() {
+                ModuleKind::JavaScript
+            } else {
+                ModuleKind::Binary
+            }
         }
     }
 }
